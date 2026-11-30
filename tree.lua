@@ -1,528 +1,206 @@
-
--- TGt CraftOS
--- TREE-001 Controller v0.1
-
-local saw = peripheral.wrap("electric_motor_0")
-local planter = peripheral.wrap("electric_motor_1")
-local bonemeal = peripheral.wrap("electric_motor_2")
-
-local sensor = "back"
-local configFile = "tree.cfg"
-
-local cfg = {
-    extendRPM = 32,
-    extendTime = 3,
-    retractRPM = -32,
-    retractTime = 3,
-    plantRPM = 32,
-    plantTime = 2,
-    boneRPM = 64,
-    boneTimeout = 30,
-    cycleDelay = 1,
-    cycles = 0
-}
-
-local status = "Standby"
-local mode = "IDLE"
-local running = false
-local fault = nil
-
--- CONFIGURATION
-
-local function saveConfig()
-    local f = fs.open(configFile, "w")
-    f.write(textutils.serialize(cfg))
-    f.close()
+-- TGt CraftOS | TREE-001 v0.2
+local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
+local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,cycleDelay=1,cycles=0}
+local fields={
+ {"Extend RPM","extendRPM",1,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
+ {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,-1,1},
+ {"Retract seconds","retractTime",0.1,3600,0.5},{"Planter RPM","plantRPM",-256,256,1},
+ {"Plant seconds","plantTime",0.1,3600,0.5},{"Bone meal RPM","boneRPM",-256,256,1},
+ {"Growth timeout","boneTimeout",0.1,3600,1},{"Bone test seconds","boneTest",0.1,3600,0.5},
+ {"Cycle delay","cycleDelay",0.1,3600,0.5}}
+local function save()
+ local f=assert(fs.open("tree.cfg","w")); f.write(textutils.serialize(cfg)); f.close()
 end
-
-local function loadConfig()
-    if fs.exists(configFile) then
-        local f = fs.open(configFile, "r")
-        local data = textutils.unserialize(f.readAll())
-        f.close()
-
-        if type(data) == "table" then
-            for k, v in pairs(cfg) do
-                if type(data[k]) == "number" then
-                    cfg[k] = data[k]
-                end
-            end
-        end
-    end
+local function load()
+ if not fs.exists("tree.cfg") then return end
+ local f=assert(fs.open("tree.cfg","r")); local d=textutils.unserialize(f.readAll()); f.close()
+ if type(d)~="table" then return end
+ for _,v in ipairs(fields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
+ if type(d.cycles)=="number" and d.cycles>=0 then cfg.cycles=math.floor(d.cycles) end
 end
-
--- MOTOR CONTROL
-
+local mode,phase,fault="IDLE","Standby",nil
+local deadline,active,manualMotor
+local function motor(i) return assert(peripheral.wrap(names[i]),"Missing motor "..names[i]) end
 local function stopAll()
-    for _, motor in pairs({
-        saw = saw,
-        planter = planter,
-        bonemeal = bonemeal
-    }) do
-        pcall(function()
-            motor.stop()
-        end)
-    end
+ local failed={}
+ for i,n in ipairs(names) do
+  local ok=pcall(function() motor(i).stop() end)
+  if not ok then failed[#failed+1]=n end
+ end
+ return #failed==0,table.concat(failed,", ")
 end
-
-stopAll()
-
-if not saw or not planter or not bonemeal then
-    error("One or more motors are missing!")
+local function halt(reason)
+ mode="IDLE"; deadline=nil; manualMotor=nil; phase=reason or "Stopped"
+ local ok,err=stopAll()
+ if not ok then fault="Stop failed: "..err end
 end
-
-loadConfig()
-
-local function treeDetected()
-    return redstone.getInput(sensor)
+local function fail(err) fault=tostring(err); halt("FAULT") end
+local function sensor() return redstone.getInput("left") end
+local function snapshot() local a={} for k,v in pairs(cfg) do a[k]=v end return a end
+local function drive(i,rpm) motor(i).setSpeed(rpm) end
+local function stop(i) motor(i).stop() end
+local function stage(p,t) phase=p; deadline=os.clock()+t end
+local function extend() drive(1,active.extendRPM); stage("EXTENDING",active.extendTime) end
+local function grow()
+ if sensor() then extend() else drive(3,active.boneRPM); stage("GROWING",active.boneTimeout) end
 end
-
--- DISPLAY
-
-local function header(page)
-    term.setBackgroundColor(colors.black)
-    term.setTextColor(colors.white)
-    term.clear()
-    term.setCursorPos(1, 1)
-
-    term.setTextColor(colors.red)
-    print("TGt CraftOS")
-    term.setTextColor(colors.white)
-    print("TREE-001 | " .. page)
-    term.setTextColor(colors.gray)
-    print(string.rep("-", term.getSize()))
-    term.setTextColor(colors.white)
+local function beginCycle()
+ active=snapshot()
+ if sensor() then extend() else drive(2,active.plantRPM); stage("PLANTING",active.plantTime) end
 end
-
-local function indicator(label, active)
-    term.setTextColor(colors.white)
-    write(label .. ": ")
-
-    if active then
-        term.setTextColor(colors.lime)
-        print("ACTIVE")
+local function startAuto()
+ if mode~="IDLE" then return end
+ fault=nil; local ok,err=stopAll(); if not ok then fail(err); return end
+ active=snapshot(); mode="AUTO"; drive(1,active.retractRPM); stage("HOMING",active.retractTime)
+end
+local function manual(i,rpm,t,p)
+ if mode~="IDLE" then return end
+ fault=nil; local ok,err=stopAll(); if not ok then fail(err); return end
+ mode="MANUAL"; manualMotor=i; drive(i,rpm); stage(p,t)
+end
+local function tick()
+ if mode=="IDLE" then return end
+ for _,n in ipairs(names) do assert(peripheral.isPresent(n),"Disconnected: "..n) end
+ if mode=="AUTO" and phase=="GROWING" and sensor() then stop(3); extend(); return end
+ if not deadline or os.clock()<deadline then return end
+ if mode=="MANUAL" then stop(manualMotor); halt("Manual complete"); return end
+ if phase=="HOMING" then stop(1); beginCycle()
+ elseif phase=="DELAY" then beginCycle()
+ elseif phase=="PLANTING" then stop(2); grow()
+ elseif phase=="GROWING" then fail("Tree growth timeout")
+ elseif phase=="EXTENDING" then stage("CUTTING",active.cutTime)
+ elseif phase=="CUTTING" then drive(1,active.retractRPM); stage("RETRACTING",active.retractTime)
+ elseif phase=="RETRACTING" then stop(1); stage("VERIFYING",0.5)
+ elseif phase=="VERIFYING" then
+  if sensor() then fail("Tree still detected") else cfg.cycles=cfg.cycles+1; save(); stage("DELAY",active.cycleDelay) end
+ end
+end
+local tab,selected,offset=1,1,0
+local tabs={"Overview","Manual","Settings"}
+local exiting=false
+local hit={}
+local resetPending=false
+local function rows()
+ if tab==1 then return {"START AUTO","STOP ALL",resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"}
+ elseif tab==2 then return {"Extend saw","Retract saw","Test planter","Test bone meal","STOP ALL"}
+ else
+  local a={}
+  for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
+  a[#a+1]="Save settings"; return a
+ end
+end
+local function switch(t) tab=t; selected=1; offset=0; resetPending=false end
+local function adjust(dir)
+ local f=fields[selected]; if tab~=3 or not f then return end
+ local n=math.max(f[3],math.min(f[4],cfg[f[2]]+dir*f[5]))
+ if n==0 then n=dir end
+ cfg[f[2]]=math.floor(n*10+0.5)/10; save()
+end
+local function activate()
+ if tab==1 then
+  if selected==1 then startAuto()
+  elseif selected==2 then halt()
+  elseif selected==3 and mode=="IDLE" then
+   if resetPending then cfg.cycles=0; save(); resetPending=false else resetPending=true end
+  elseif selected==4 then halt(); exiting=true end
+ elseif tab==2 then
+  if selected==1 then manual(1,cfg.extendRPM,cfg.extendTime+cfg.cutTime,"Manual extend/cut")
+  elseif selected==2 then manual(1,cfg.retractRPM,cfg.retractTime,"Manual retract")
+  elseif selected==3 then manual(2,cfg.plantRPM,cfg.plantTime,"Manual planter")
+  elseif selected==4 then manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
+  elseif selected==5 then halt() end
+ elseif selected>#fields then save() else adjust(1) end
+end
+local function draw()
+ local w,h=term.getSize()
+ term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); hit={}
+ local function line(y,s,fg,bg)
+  if y<1 or y>h then return end
+  term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
+  term.write(string.sub(s..string.rep(" ",w),1,w))
+ end
+ line(1,"TGt CraftOS | TREE-001 v0.2",colors.red)
+ local x=1
+ for i,t in ipairs(tabs) do
+  local s=" "..t.." "; local len=#s
+  if x+len-1<=w then
+   term.setCursorPos(x,2); term.setBackgroundColor(i==tab and colors.blue or colors.gray); term.setTextColor(colors.white); term.write(s)
+   hit[#hit+1]={x,x+len-1,2,"tab",i}
+  end
+  x=x+len+1
+ end
+ line(3,mode.." | "..phase, fault and colors.red or colors.lime)
+ line(4,"Tree: "..(sensor() and "YES" or "NO").." | Cycles: "..cfg.cycles)
+ local speeds={}
+ for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
+ line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
+ line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-os.clock())) or "Ready"),fault and colors.red or colors.lightGray)
+ local a=rows(); local count=math.max(1,h-9)
+ if selected<=offset then offset=selected-1 end
+ if selected>offset+count then offset=selected-count end
+ offset=math.max(0,math.min(offset,math.max(0,#a-count)))
+ for j=1,count do
+  local i=offset+j
+  if a[i] then
+   local y=7+j; local label=(i==selected and "> " or "  ")..a[i]
+   if tab==3 and fields[i] then
+    local suffix=" [-] [+]"
+    label=string.sub(label,1,math.max(0,w-#suffix)); label=label..string.rep(" ",math.max(0,w-#suffix-#label))..suffix
+    hit[#hit+1]={w-6,w-4,y,"minus",i}; hit[#hit+1]={w-2,w,y,"plus",i}
+   end
+   line(y,label,a[i]=="STOP ALL" and colors.red or colors.white,i==selected and colors.blue or colors.gray)
+   hit[#hit+1]={1,w,y,"row",i}
+  end
+ end
+ line(h-1,tab==3 and "Up/Down select | Left/Right edit" or "Arrows select | Enter activate",colors.lightGray)
+ line(h,"Tab: page | X: STOP | Esc: overview",colors.yellow)
+end
+local function event(e,a,b,c)
+ if e=="key" then
+  if a==keys.x then halt(); return end
+  if a==keys.tab then switch(tab%3+1)
+  elseif a==keys.escape then switch(1)
+  elseif a==keys.up then selected=(selected-2)%#rows()+1; resetPending=false
+  elseif a==keys.down then selected=selected%#rows()+1; resetPending=false
+  elseif a==keys.left then if tab==3 then adjust(-1) else switch((tab-2)%3+1) end
+  elseif a==keys.right then if tab==3 then adjust(1) else switch(tab%3+1) end
+  elseif a==keys.enter then activate() end
+ elseif e=="mouse_click" and a==1 then
+  for _,v in ipairs(hit) do
+   if c==v[3] and b>=v[1] and b<=v[2] then
+    if v[4]=="tab" then switch(v[5])
     else
-        term.setTextColor(colors.gray)
-        print("OFF")
+     if selected~=v[5] then resetPending=false end
+     selected=v[5]
+     if v[4]=="minus" then adjust(-1) elseif v[4]=="plus" then adjust(1)
+     elseif tab~=3 or not fields[selected] then activate() end
     end
-
-    term.setTextColor(colors.white)
+    break
+   end
+  end
+ elseif e=="mouse_scroll" then selected=math.max(1,math.min(#rows(),selected+a)); resetPending=false
+ end
 end
-
-local function motorActive(motor)
-    local ok, speed = pcall(motor.getSpeed)
-    return ok and speed ~= 0
-end
-
-local function dashboard()
-    header("LIVE CONTROL")
-
-    write("Mode: ")
-    term.setTextColor(colors.cyan)
-    print(mode)
-
-    term.setTextColor(colors.white)
-    print("Status: " .. status)
-    print("Harvest cycles: " .. cfg.cycles)
-    print("")
-
-    indicator("Tree sensor", treeDetected())
-    indicator("Saw", motorActive(saw))
-    indicator("Planter", motorActive(planter))
-    indicator("Bone meal", motorActive(bonemeal))
-
-    if fault then
-        print("")
-        term.setTextColor(colors.red)
-        print("FAULT: " .. fault)
-    end
-
-    term.setTextColor(colors.yellow)
-    print("")
-    print("[X] Stop all motors")
-    term.setTextColor(colors.white)
-end
-
--- TIMED OPERATIONS
-
-local function waitSeconds(seconds)
-    local finish = os.epoch("utc") + seconds * 1000
-
-    while running and os.epoch("utc") < finish do
-        sleep(0.1)
-    end
-end
-
-local function runMotor(motor, rpm, seconds, message)
-    if not running then return end
-
-    status = message
-    motor.setSpeed(rpm)
-
-    waitSeconds(seconds)
-
-    motor.stop()
-end
-
-local function setFault(message)
-    fault = message
-    status = "Fault - stopped"
-    running = false
-    stopAll()
-end
-
--- AUTOMATIC HARVESTING
-
-local function automatic()
-
-    -- Establish saw home position
-    runMotor(
-        saw,
-        cfg.retractRPM,
-        cfg.retractTime,
-        "Homing saw"
-    )
-
-    while running do
-
-        -- Skip planting if a tree exists
-        if not treeDetected() then
-
-            runMotor(
-                planter,
-                cfg.plantRPM,
-                cfg.plantTime,
-                "Planting sapling"
-            )
-
-            if not running then break end
-
-            -- Apply bone meal until tree grows
-            if not treeDetected() then
-                status = "Growing tree"
-                bonemeal.setSpeed(cfg.boneRPM)
-
-                local started = os.epoch("utc")
-
-                while running and not treeDetected() do
-
-                    local elapsed =
-                        (os.epoch("utc") - started) / 1000
-
-                    if elapsed >= cfg.boneTimeout then
-                        setFault("Tree growth timeout")
-                        return
-                    end
-
-                    sleep(0.1)
-                end
-
-                bonemeal.stop()
-            end
-        end
-
-        if not running then break end
-
-        -- Harvest tree
-        runMotor(
-            saw,
-            cfg.extendRPM,
-            cfg.extendTime,
-            "Harvesting tree"
-        )
-
-        if not running then break end
-
-        -- Retract saw
-        runMotor(
-            saw,
-            cfg.retractRPM,
-            cfg.retractTime,
-            "Retracting saw"
-        )
-
-        if not running then break end
-
-        -- Verify tree is gone
-        waitSeconds(0.5)
-
-        if not running then break end
-
-        if treeDetected() then
-            setFault("Tree still detected after harvest")
-            return
-        end
-
-        -- Record completed cycle
-        cfg.cycles = cfg.cycles + 1
-        saveConfig()
-
-        status = "Cycle complete"
-        waitSeconds(cfg.cycleDelay)
-    end
-end
-
--- LIVE OPERATION AND EMERGENCY STOP
-
-local function runOperation(operation, selectedMode)
-    stopAll()
-
-    fault = nil
-    mode = selectedMode
-    running = true
-
-    local function worker()
-        operation()
-        running = false
-    end
-
-    local function display()
-        while running do
-            dashboard()
-            sleep(0.2)
-        end
-    end
-
-    local function controls()
-        while running do
-            local _, key = os.pullEvent("key")
-
-            if key == keys.x then
-                running = false
-                status = "Operator stopped"
-                stopAll()
-                return
-            end
-        end
-    end
-
-    local ok, err = pcall(function()
-        parallel.waitForAny(worker, display, controls)
-    end)
-
-    running = false
-    stopAll()
-
-    if not ok then
-        fault = tostring(err)
-    end
-
-    mode = "IDLE"
-
-    if fault then
-        status = "Fault - stopped"
-    elseif status ~= "Operator stopped" then
-        status = "Operation complete"
-    end
-
-    dashboard()
-    print("")
-    print("Press any key to return")
-    os.pullEvent("key")
-end
-
--- CALIBRATION MENU
-
-local fields = {
-    {"Saw extend RPM", "extendRPM"},
-    {"Saw extend seconds", "extendTime"},
-    {"Saw retract RPM", "retractRPM"},
-    {"Saw retract seconds", "retractTime"},
-    {"Planter RPM", "plantRPM"},
-    {"Planter seconds", "plantTime"},
-    {"Bone meal RPM", "boneRPM"},
-    {"Growth timeout seconds", "boneTimeout"},
-    {"Cycle delay seconds", "cycleDelay"}
-}
-
-local function calibration()
-    while true do
-        header("CALIBRATION")
-
-        for i, field in ipairs(fields) do
-            print(i .. ". " .. field[1] ..
-                ": " .. cfg[field[2]])
-        end
-
-        print("")
-        print("0. Save and return")
-        write("Select: ")
-
-        local choice = tonumber(read())
-
-        if choice == 0 then
-            saveConfig()
-            return
-        end
-
-        local field = fields[choice]
-
-        if field then
-            print("")
-            print(field[1])
-            write("New value: ")
-
-            local value = tonumber(read())
-            local key = field[2]
-
-            if value then
-                local valid = false
-
-                if key:find("RPM") then
-                    valid = value ~= 0
-                        and math.abs(value) <= 256
-                        and value == math.floor(value)
-                else
-                    valid = value > 0 and value <= 3600
-                end
-
-                if valid then
-                    cfg[key] = value
-                    saveConfig()
-                else
-                    print("Invalid value")
-                    sleep(1)
-                end
-            end
-        end
-    end
-end
-
--- MANUAL CONTROL MENU
-
-local function manual()
-    while true do
-        header("MANUAL CONTROL")
-
-        print("1. Extend saw")
-        print("2. Retract saw")
-        print("3. Test planter")
-        print("4. Test bone meal")
-        print("5. Stop all motors")
-        print("0. Return")
-        print("")
-        write("Select: ")
-
-        local choice = read()
-
-        if choice == "1" then
-            runOperation(function()
-                runMotor(
-                    saw,
-                    cfg.extendRPM,
-                    cfg.extendTime,
-                    "Extending saw"
-                )
-            end, "MANUAL")
-
-        elseif choice == "2" then
-            runOperation(function()
-                runMotor(
-                    saw,
-                    cfg.retractRPM,
-                    cfg.retractTime,
-                    "Retracting saw"
-                )
-            end, "MANUAL")
-
-        elseif choice == "3" then
-            runOperation(function()
-                runMotor(
-                    planter,
-                    cfg.plantRPM,
-                    cfg.plantTime,
-                    "Testing planter"
-                )
-            end, "MANUAL")
-
-        elseif choice == "4" then
-            runOperation(function()
-                runMotor(
-                    bonemeal,
-                    cfg.boneRPM,
-                    2,
-                    "Testing bone meal"
-                )
-            end, "MANUAL")
-
-        elseif choice == "5" then
-            stopAll()
-            print("All motors stopped")
-            sleep(1)
-
-        elseif choice == "0" then
-            return
-        end
-    end
-end
-
--- MAIN MENU
-
 local function main()
-    while true do
-        header("MAIN MENU")
-
-        term.setTextColor(colors.lime)
-        print("SYSTEM ONLINE")
-        term.setTextColor(colors.white)
-
-        print("Harvest cycles: " .. cfg.cycles)
-        indicator("Tree sensor", treeDetected())
-
-        print("")
-        print("1. Start automatic operation")
-        print("2. Manual controls")
-        print("3. Calibration & settings")
-        print("4. Stop all motors")
-        print("5. Reset production counter")
-        print("0. Exit controller")
-        print("")
-        write("Select: ")
-
-        local choice = read()
-
-        if choice == "1" then
-            runOperation(automatic, "AUTOMATIC")
-
-        elseif choice == "2" then
-            manual()
-
-        elseif choice == "3" then
-            calibration()
-
-        elseif choice == "4" then
-            stopAll()
-            print("All motors stopped")
-            sleep(1)
-
-        elseif choice == "5" then
-            write("Reset counter? (y/n): ")
-
-            if read():lower() == "y" then
-                cfg.cycles = 0
-                saveConfig()
-            end
-
-        elseif choice == "0" then
-            return
-        end
-    end
+ halt("Standby"); load(); draw()
+ local timer=os.startTimer(0.1)
+ while not exiting do
+  local e,a,b,c=os.pullEventRaw()
+  if e=="terminate" then break end
+  local ok,err=pcall(function()
+   if e=="timer" and a==timer then tick(); timer=os.startTimer(0.1)
+   else event(e,a,b,c) end
+  end)
+  if not ok then
+   fail(err)
+   if e=="timer" and a==timer then timer=os.startTimer(0.1) end
+  end
+  draw()
+ end
 end
-
--- SAFE PROGRAM EXECUTION
-
-local ok, err = pcall(main)
-
-running = false
-stopAll()
-
-term.setBackgroundColor(colors.black)
-term.setTextColor(colors.white)
-term.clear()
-term.setCursorPos(1, 1)
-
-print("TREE-001 stopped.")
-
-if not ok then
-    print(tostring(err))
-end
+local ok,err=pcall(main)
+local stopped,why=stopAll()
+term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); term.setCursorPos(1,1)
+print("TREE-001 stopped")
+if not ok then print(tostring(err)) end
+if not stopped then print("STOP FAILED: "..why) end
