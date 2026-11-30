@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.4.3
+-- TGt CraftOS | TREE-001 v0.4.4
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
 local fields={
@@ -23,6 +23,8 @@ local function load()
 end
 local mode,phase,fault="IDLE","Standby",nil
 local deadline,active,manualMotor,growthEnd
+local stageTimer
+local function now() return os.epoch("utc")/1000 end
 local function motor(i) return assert(peripheral.wrap(names[i]),"Missing motor "..names[i]) end
 local function stopAll()
  local failed={}
@@ -33,6 +35,7 @@ local function stopAll()
  return #failed==0,table.concat(failed,", ")
 end
 local function halt(reason)
+ if stageTimer then os.cancelTimer(stageTimer); stageTimer=nil end
  mode="IDLE"; deadline=nil; manualMotor=nil; phase=reason or "Stopped"
  local ok,err=stopAll()
  if not ok then fault="Stop failed: "..err end
@@ -43,10 +46,13 @@ local function snapshot() local a={} for k,v in pairs(cfg) do a[k]=v end return 
 local commanded={0,0,0}
 local function drive(i,rpm) motor(i).setSpeed(rpm); commanded[i]=rpm end
 local function stop(i) motor(i).stop(); commanded[i]=0 end
-local function stage(p,t) phase=p; deadline=os.clock()+t end
+local function stage(p,t)
+ if stageTimer then os.cancelTimer(stageTimer) end
+ phase=p; deadline=now()+t; stageTimer=os.startTimer(t)
+end
 local function extend() drive(1,active.extendRPM); stage("EXTENDING",active.extendTime) end
 local function grow()
- if sensor() then extend() else growthEnd=os.clock()+active.boneTimeout; drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
+ if sensor() then extend() else growthEnd=now()+active.boneTimeout; drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
 end
 local function beginCycle()
  active=snapshot()
@@ -70,16 +76,16 @@ local function tick()
  if mode=="MANUAL" and manualMotor==3 and sensor() then halt("Tree detected - bone stopped"); return end
  if phase=="GROWING" or phase=="BONE PAUSE" then
   if sensor() then stop(3); if mode=="AUTO" then extend() else halt("Growth test complete") end; return end
-  if os.clock()>=growthEnd then fail("Tree growth timeout"); return end
-  if os.clock()>=deadline then
+  if now()>=growthEnd then fail("Tree growth timeout"); return end
+  if now()>=deadline then
    if phase=="GROWING" then stop(3); stage("BONE PAUSE",active.bonePause)
    else drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
   end
   return
  end
- if mode=="MANUAL" and phase=="SAW TEST CUT" and os.clock()>=deadline then stop(1); stage("TEST REVERSE PAUSE",0.25); return end
- if mode=="MANUAL" and phase=="TEST REVERSE PAUSE" and os.clock()>=deadline then drive(1,active.retractRPM); stage("SAW TEST RETRACT",active.retractTime); return end
- if not deadline or os.clock()<deadline then return end
+ if mode=="MANUAL" and phase=="SAW TEST CUT" and now()>=deadline then stop(1); stage("TEST REVERSE PAUSE",0.25); return end
+ if mode=="MANUAL" and phase=="TEST REVERSE PAUSE" and now()>=deadline then drive(1,active.retractRPM); stage("SAW TEST RETRACT",active.retractTime); return end
+ if not deadline or now()<deadline then return end
  if mode=="MANUAL" then stop(manualMotor); halt("Manual complete"); return end
  if phase=="HOMING" then stop(1); beginCycle()
  elseif phase=="DELAY" then beginCycle()
@@ -159,7 +165,7 @@ local function activate()
   manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
  elseif action=="Test repeated pulses" then
   if sensor() then halt("Tree already detected"); return end
-  active=snapshot(); manual(3,active.boneRPM,active.boneTest,"GROWING"); growthEnd=os.clock()+active.boneTimeout
+  active=snapshot(); manual(3,active.boneRPM,active.boneTest,"GROWING"); growthEnd=now()+active.boneTimeout
  end
 end
 local function draw()
@@ -170,7 +176,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4.3",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4.4",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -186,7 +192,7 @@ local function draw()
  for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
  line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
  if tab==2 and mode~="IDLE" then line(7,"Saw target RPM: "..commanded[1]) end
- line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-os.clock())) or ("Locks: "..(cfg.sawLocked==1 and "S " or "- ")..(cfg.plantLocked==1 and "P " or "- ")..(cfg.boneLocked==1 and "B" or "-"))),fault and colors.red or colors.lightGray)
+ line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-now())) or ("Locks: "..(cfg.sawLocked==1 and "S " or "- ")..(cfg.plantLocked==1 and "P " or "- ")..(cfg.boneLocked==1 and "B" or "-"))),fault and colors.red or colors.lightGray)
  local a=rows(); local count=math.max(1,h-(editing and 10 or 9))
  if selected<=offset then offset=selected-1 end
  if selected>offset+count then offset=selected-count end
@@ -272,9 +278,10 @@ local function main()
   local e,a,b,c=os.pullEventRaw()
   if e=="terminate" then break end
   local ok,err=pcall(function()
-   if e=="timer" and a==timer then tick(); timer=os.startTimer(0.1)
-   elseif e=="redstone" then tick()
-   else event(e,a,b,c) end
+   if e=="timer" and a==timer then timer=os.startTimer(0.1) end
+   if e=="timer" and a==stageTimer then stageTimer=nil; deadline=now() end
+   tick()
+   if e~="timer" and e~="redstone" then event(e,a,b,c) end
   end)
   if not ok then
    fail(err)
