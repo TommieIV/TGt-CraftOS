@@ -1,13 +1,15 @@
--- TGt CraftOS | TREE-001 v0.3
+-- TGt CraftOS | TREE-001 v0.4
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
-local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,cycleDelay=1,cycles=0}
+local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
 local fields={
  {"Extend RPM","extendRPM",-256,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
  {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,256,1},
  {"Retract seconds","retractTime",0.1,3600,0.5},{"Planter RPM","plantRPM",-256,256,1},
  {"Plant seconds","plantTime",0.1,3600,0.5},{"Bone meal RPM","boneRPM",-256,256,1},
  {"Growth timeout","boneTimeout",0.1,3600,1},{"Bone test seconds","boneTest",0.1,3600,0.5},
- {"Cycle delay","cycleDelay",0.1,3600,0.5}}
+ {"Cycle delay","cycleDelay",0.1,3600,0.5},{"Pulse pause","bonePause",0.1,3600,0.5}}
+local allFields=fields
+local locks={"sawLocked","plantLocked","boneLocked"}
 local function save()
  local f=assert(fs.open("tree.cfg","w")); f.write(textutils.serialize(cfg)); f.close()
 end
@@ -16,10 +18,11 @@ local function load()
  local f=assert(fs.open("tree.cfg","r")); local d=textutils.unserialize(f.readAll()); f.close()
  if type(d)~="table" then return end
  for _,v in ipairs(fields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
+ for _,k in ipairs(locks) do if d[k]==1 then cfg[k]=1 end end
  if type(d.cycles)=="number" and d.cycles>=0 then cfg.cycles=math.floor(d.cycles) end
 end
 local mode,phase,fault="IDLE","Standby",nil
-local deadline,active,manualMotor
+local deadline,active,manualMotor,growthEnd
 local function motor(i) return assert(peripheral.wrap(names[i]),"Missing motor "..names[i]) end
 local function stopAll()
  local failed={}
@@ -42,7 +45,7 @@ local function stop(i) motor(i).stop() end
 local function stage(p,t) phase=p; deadline=os.clock()+t end
 local function extend() drive(1,active.extendRPM); stage("EXTENDING",active.extendTime) end
 local function grow()
- if sensor() then extend() else drive(3,active.boneRPM); stage("GROWING",active.boneTimeout) end
+ if sensor() then extend() else growthEnd=os.clock()+active.boneTimeout; drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
 end
 local function beginCycle()
  active=snapshot()
@@ -50,6 +53,7 @@ local function beginCycle()
 end
 local function startAuto()
  if mode~="IDLE" then return end
+ if cfg.sawLocked~=1 or cfg.plantLocked~=1 or cfg.boneLocked~=1 then fail("Lock all three calibrations first"); return end
  if cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
  fault=nil; local ok,err=stopAll(); if not ok then fail(err); return end
  active=snapshot(); mode="AUTO"; drive(1,active.retractRPM); stage("HOMING",active.retractTime)
@@ -62,7 +66,16 @@ end
 local function tick()
  if mode=="IDLE" then return end
  for _,n in ipairs(names) do assert(peripheral.isPresent(n),"Disconnected: "..n) end
- if mode=="AUTO" and phase=="GROWING" and sensor() then stop(3); extend(); return end
+ if phase=="GROWING" or phase=="BONE PAUSE" then
+  if sensor() then stop(3); if mode=="AUTO" then extend() else halt("Growth test complete") end; return end
+  if os.clock()>=growthEnd then fail("Tree growth timeout"); return end
+  if os.clock()>=deadline then
+   if phase=="GROWING" then stop(3); stage("BONE PAUSE",active.bonePause)
+   else drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
+  end
+  return
+ end
+ if mode=="MANUAL" and phase=="SAW TEST CUT" and os.clock()>=deadline then drive(1,active.retractRPM); stage("SAW TEST RETRACT",active.retractTime); return end
  if not deadline or os.clock()<deadline then return end
  if mode=="MANUAL" then stop(manualMotor); halt("Manual complete"); return end
  if phase=="HOMING" then stop(1); beginCycle()
@@ -77,27 +90,39 @@ local function tick()
  end
 end
 local tab,selected,offset=1,1,0
-local tabs={"Overview","Manual","Settings"}
+local tabs={"Overview","Saw","Planter","Bone"}
+local groups={{},{allFields[1],allFields[2],allFields[3],allFields[4],allFields[5]},{allFields[6],allFields[7]},{allFields[8],allFields[10],allFields[12],allFields[9]}}
+groups[4][2][1]="Pulse seconds"
+fields=groups[1]
 local exiting=false
 local hit={}
 local resetPending=false
 local editing=nil
 local editError=nil
-local function rows()
- if tab==1 then return {"START AUTO","STOP ALL",resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"}
- elseif tab==2 then return {"Extend saw","Retract saw","Test planter","Test bone meal","STOP ALL"}
- else
-  local a={}
-  for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
-  a[#a+1]="Reverse saw direction"; a[#a+1]="Save settings"; return a
- end
+local function actions()
+ if tab==2 then return {"Reverse saw direction","Test extension","Test full cut cycle","Test retraction"}
+ elseif tab>1 then return {"Test planter"}
+ else return {"Test single pulse","Test repeated pulses"} end
 end
-local function switch(t) editing=nil; editError=nil; tab=t; selected=1; offset=0; resetPending=false end
+local function rows()
+ if tab==1 then return {"START AUTO","STOP ALL",resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"} end
+ local a={}
+ for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
+ for _,v in ipairs(actions()) do a[#a+1]=v end
+ a[#a+1]=cfg[locks[tab-1]]==1 and "Unlock calibration" or "Lock calibration"
+ a[#a+1]="STOP ALL"
+ return a
+end
+local function switch(t) editing=nil; editError=nil; tab=t; fields=groups[t]; selected=1; offset=0; resetPending=false end
+local function change(f,n)
+ if mode~="IDLE" or cfg[locks[tab-1]]==1 then return end
+ cfg[f[2]]=n; save()
+end
 local function adjust(dir)
- local f=fields[selected]; if tab~=3 or not f then return end
+ local f=fields[selected]; if not f then return end
  local n=math.max(f[3],math.min(f[4],cfg[f[2]]+dir*f[5]))
  if n==0 then n=dir end
- cfg[f[2]]=math.floor(n*10+0.5)/10; save()
+ change(f,math.floor(n*10+0.5)/10)
 end
 local function activate()
  if tab==1 then
@@ -106,15 +131,29 @@ local function activate()
   elseif selected==3 and mode=="IDLE" then
    if resetPending then cfg.cycles=0; save(); resetPending=false else resetPending=true end
   elseif selected==4 then halt(); exiting=true end
- elseif tab==2 then
-  if selected==1 then manual(1,cfg.extendRPM,cfg.extendTime+cfg.cutTime,"Manual extend/cut")
-  elseif selected==2 then manual(1,cfg.retractRPM,cfg.retractTime,"Manual retract")
-  elseif selected==3 then manual(2,cfg.plantRPM,cfg.plantTime,"Manual planter")
-  elseif selected==4 then manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
-  elseif selected==5 then halt() end
- elseif selected==#fields+1 then
-  cfg.extendRPM=-cfg.extendRPM; cfg.retractRPM=-cfg.retractRPM; save()
- elseif selected>#fields then save() else editing=""; editError=nil end
+  return
+ end
+ local a=rows(); local action=a[selected]
+ if action=="STOP ALL" then halt(); return end
+ if mode~="IDLE" then return end
+ if fields[selected] then
+  if cfg[locks[tab-1]]~=1 then editing=""; editError=nil end
+ elseif action=="Lock calibration" or action=="Unlock calibration" then
+  if tab==2 and cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
+  cfg[locks[tab-1]]=1-cfg[locks[tab-1]]; save()
+ elseif action=="Reverse saw direction" then
+  if cfg.sawLocked==0 then cfg.extendRPM=-cfg.extendRPM; cfg.retractRPM=-cfg.retractRPM; save() end
+ elseif action=="Test extension" then manual(1,cfg.extendRPM,cfg.extendTime,"Manual extend")
+ elseif action=="Test retraction" then manual(1,cfg.retractRPM,cfg.retractTime,"Manual retract")
+ elseif action=="Test full cut cycle" then
+  if cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
+  active=snapshot(); manual(1,active.extendRPM,active.extendTime+active.cutTime,"SAW TEST CUT")
+ elseif action=="Test planter" then manual(2,cfg.plantRPM,cfg.plantTime,"Manual planter")
+ elseif action=="Test single pulse" then manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
+ elseif action=="Test repeated pulses" then
+  if sensor() then halt("Tree already detected"); return end
+  active=snapshot(); manual(3,active.boneRPM,active.boneTest,"GROWING"); growthEnd=os.clock()+active.boneTimeout
+ end
 end
 local function draw()
  local w,h=term.getSize()
@@ -124,7 +163,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.3",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -139,7 +178,7 @@ local function draw()
  local speeds={}
  for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
  line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
- line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-os.clock())) or "Ready"),fault and colors.red or colors.lightGray)
+ line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-os.clock())) or ("Locks: "..(cfg.sawLocked==1 and "S " or "- ")..(cfg.plantLocked==1 and "P " or "- ")..(cfg.boneLocked==1 and "B" or "-"))),fault and colors.red or colors.lightGray)
  local a=rows(); local count=math.max(1,h-(editing and 10 or 9))
  if selected<=offset then offset=selected-1 end
  if selected>offset+count then offset=selected-count end
@@ -148,7 +187,7 @@ local function draw()
   local i=offset+j
   if a[i] then
    local y=7+j; local label=(i==selected and "> " or "  ")..a[i]
-   if tab==3 and fields[i] then
+   if tab>1 and fields[i] then
     local suffix=" [-] [+]"
     label=string.sub(label,1,math.max(0,w-#suffix)); label=label..string.rep(" ",math.max(0,w-#suffix-#label))..suffix
     hit[#hit+1]={w-6,w-4,y,"minus",i}; hit[#hit+1]={w-2,w,y,"plus",i}
@@ -161,7 +200,7 @@ local function draw()
   line(h-2,fields[selected][1]..": "..editing.."_",colors.white,colors.blue)
   line(h-1,editError or "Enter save | Esc cancel | Backspace",editError and colors.red or colors.lightGray)
  else
- line(h-1,tab==3 and "Enter type | Left/Right adjust" or "Arrows select | Enter activate",colors.lightGray)
+ line(h-1,tab>1 and "Enter type | Left/Right adjust" or "Arrows select | Enter activate",colors.lightGray)
  end
  line(h,"Tab: page | X: STOP | Esc: overview",colors.yellow)
 end
@@ -176,19 +215,19 @@ local function event(e,a,b,c)
    elseif a==keys.delete then editing=""; editError=nil
    elseif a==keys.enter then
     local f=fields[selected]; local n=tonumber(editing)
-    if n and n>=f[3] and n<=f[4] and n~=0 and (not f[2]:find("RPM") or n==math.floor(n)) then cfg[f[2]]=n; save(); editing=nil
+    if n and n>=f[3] and n<=f[4] and n~=0 and (not f[2]:find("RPM") or n==math.floor(n)) then change(f,n); editing=nil
     else editError="Invalid value (nonzero, in range)" end
    end
   end
   return
  end
  if e=="key" then
-  if a==keys.tab then switch(tab%3+1)
+  if a==keys.tab then switch(tab%4+1)
   elseif a==keys.escape then switch(1)
   elseif a==keys.up then selected=(selected-2)%#rows()+1; resetPending=false
   elseif a==keys.down then selected=selected%#rows()+1; resetPending=false
-  elseif a==keys.left then if tab==3 then adjust(-1) else switch((tab-2)%3+1) end
-  elseif a==keys.right then if tab==3 then adjust(1) else switch(tab%3+1) end
+  elseif a==keys.left then if tab>1 then adjust(-1) else switch((tab-2)%4+1) end
+  elseif a==keys.right then if tab>1 then adjust(1) else switch(tab%4+1) end
   elseif a==keys.enter then activate() end
  elseif e=="mouse_click" and a==1 then
   for _,v in ipairs(hit) do
