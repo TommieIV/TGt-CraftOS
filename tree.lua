@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.4.2
+-- TGt CraftOS | TREE-001 v0.4.3
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
 local fields={
@@ -17,7 +17,7 @@ local function load()
  if not fs.exists("tree.cfg") then return end
  local f=assert(fs.open("tree.cfg","r")); local d=textutils.unserialize(f.readAll()); f.close()
  if type(d)~="table" then return end
- for _,v in ipairs(fields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
+ for _,v in ipairs(allFields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
  for _,k in ipairs(locks) do if d[k]==1 then cfg[k]=1 end end
  if type(d.cycles)=="number" and d.cycles>=0 then cfg.cycles=math.floor(d.cycles) end
 end
@@ -40,8 +40,9 @@ end
 local function fail(err) fault=tostring(err); halt("FAULT") end
 local function sensor() return redstone.getInput("left") end
 local function snapshot() local a={} for k,v in pairs(cfg) do a[k]=v end return a end
-local function drive(i,rpm) motor(i).setSpeed(rpm) end
-local function stop(i) motor(i).stop() end
+local commanded={0,0,0}
+local function drive(i,rpm) motor(i).setSpeed(rpm); commanded[i]=rpm end
+local function stop(i) motor(i).stop(); commanded[i]=0 end
 local function stage(p,t) phase=p; deadline=os.clock()+t end
 local function extend() drive(1,active.extendRPM); stage("EXTENDING",active.extendTime) end
 local function grow()
@@ -76,7 +77,8 @@ local function tick()
   end
   return
  end
- if mode=="MANUAL" and phase=="SAW TEST CUT" and os.clock()>=deadline then drive(1,active.retractRPM); stage("SAW TEST RETRACT",active.retractTime); return end
+ if mode=="MANUAL" and phase=="SAW TEST CUT" and os.clock()>=deadline then stop(1); stage("TEST REVERSE PAUSE",0.25); return end
+ if mode=="MANUAL" and phase=="TEST REVERSE PAUSE" and os.clock()>=deadline then drive(1,active.retractRPM); stage("SAW TEST RETRACT",active.retractTime); return end
  if not deadline or os.clock()<deadline then return end
  if mode=="MANUAL" then stop(manualMotor); halt("Manual complete"); return end
  if phase=="HOMING" then stop(1); beginCycle()
@@ -84,7 +86,8 @@ local function tick()
  elseif phase=="PLANTING" then stop(2); grow()
  elseif phase=="GROWING" then fail("Tree growth timeout")
  elseif phase=="EXTENDING" then stage("CUTTING",active.cutTime)
- elseif phase=="CUTTING" then drive(1,active.retractRPM); stage("RETRACTING",active.retractTime)
+ elseif phase=="CUTTING" then stop(1); stage("REVERSE PAUSE",0.25)
+ elseif phase=="REVERSE PAUSE" then drive(1,active.retractRPM); stage("RETRACTING",active.retractTime)
  elseif phase=="RETRACTING" then stop(1); stage("VERIFYING",0.5)
  elseif phase=="VERIFYING" then
   if sensor() then fail("Tree still detected") else cfg.cycles=cfg.cycles+1; save(); stage("DELAY",active.cycleDelay) end
@@ -99,6 +102,7 @@ local exiting=false
 local hit={}
 local resetPending=false
 local editing=nil
+local replaceInput=false
 local editError=nil
 local function actions()
  if tab==2 then return {"Reverse saw direction","Test extension","Test full cut cycle","Test retraction"}
@@ -138,10 +142,10 @@ local function activate()
  if action=="STOP ALL" then halt(); return end
  if mode~="IDLE" then return end
  if fields[selected] then
-  if cfg[locks[tab-1]]~=1 then editing=""; editError=nil end
+  if cfg[locks[tab-1]]~=1 then editing=tostring(cfg[fields[selected][2]]); replaceInput=true; editError=nil else fault="Unlock calibration to edit" end
  elseif action=="Lock calibration" or action=="Unlock calibration" then
-  if tab==2 and cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
-  cfg[locks[tab-1]]=1-cfg[locks[tab-1]]; save()
+  if action=="Lock calibration" and tab==2 and cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
+  cfg[locks[tab-1]]=1-cfg[locks[tab-1]]; fault=nil; save()
  elseif action=="Reverse saw direction" then
   if cfg.sawLocked==0 then cfg.extendRPM=-cfg.extendRPM; cfg.retractRPM=-cfg.retractRPM; save() end
  elseif action=="Test extension" then manual(1,cfg.extendRPM,cfg.extendTime,"Manual extend")
@@ -166,7 +170,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4.2",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4.3",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -181,6 +185,7 @@ local function draw()
  local speeds={}
  for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
  line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
+ if tab==2 and mode~="IDLE" then line(7,"Saw target RPM: "..commanded[1]) end
  line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-os.clock())) or ("Locks: "..(cfg.sawLocked==1 and "S " or "- ")..(cfg.plantLocked==1 and "P " or "- ")..(cfg.boneLocked==1 and "B" or "-"))),fault and colors.red or colors.lightGray)
  local a=rows(); local count=math.max(1,h-(editing and 10 or 9))
  if selected<=offset then offset=selected-1 end
@@ -201,20 +206,32 @@ local function draw()
  end
  if editing then
   line(h-2,fields[selected][1]..": "..editing.."_",colors.white,colors.blue)
-  line(h-1,editError or "Enter save | Esc cancel | Backspace",editError and colors.red or colors.lightGray)
+  line(h-1,editError or "Enter save | C cancel | Backspace",editError and colors.red or colors.lightGray)
+  line(h,"[Save] [Cancel] [STOP]",colors.yellow)
  else
  line(h-1,tab>1 and "Enter type | Left/Right adjust" or "Arrows select | Enter activate",colors.lightGray)
  end
- line(h,"Tab: page | X: STOP | Esc: overview",colors.yellow)
+ if not editing then line(h,"Tab: page | X: STOP | H: home",colors.yellow) end
 end
 local function event(e,a,b,c)
  if e=="key" and a==keys.x then editing=nil; halt(); return end
  if editing then
-  if e=="char" and a:match("^[0-9%.%-]$") and #editing<16 then editing=editing..a; editError=nil
+  if e=="mouse_click" and a==1 then
+   local _,h=term.getSize()
+   if c==h then
+    if b<=6 then e="key"; a=keys.enter
+    elseif b<=15 then editing=nil; return
+    elseif b<=22 then editing=nil; halt(); return end
+   elseif c==2 then
+    for _,v in ipairs(hit) do if v[4]=="tab" and b>=v[1] and b<=v[2] then switch(v[5]); return end end
+   end
+  end
+  if e=="char" and a:match("^[0-9%.%-]$") and #editing<16 then if replaceInput then editing=""; replaceInput=false end; editing=editing..a; editError=nil
   elseif e=="paste" and a:match("^[0-9%.%-]+$") and #a<=16 then editing=a; editError=nil
   elseif e=="key" then
-   if a==keys.escape then editing=nil
-   elseif a==keys.backspace then editing=editing:sub(1,-2); editError=nil
+   if a==keys.escape or a==keys.c then editing=nil
+   elseif a==keys.tab then switch(tab%4+1)
+   elseif a==keys.backspace then replaceInput=false; editing=editing:sub(1,-2); editError=nil
    elseif a==keys.delete then editing=""; editError=nil
    elseif a==keys.enter then
     local f=fields[selected]; local n=tonumber(editing)
@@ -226,7 +243,7 @@ local function event(e,a,b,c)
  end
  if e=="key" then
   if a==keys.tab then switch(tab%4+1)
-  elseif a==keys.escape then switch(1)
+  elseif a==keys.escape or a==keys.h then switch(1)
   elseif a==keys.up then selected=(selected-2)%#rows()+1; resetPending=false
   elseif a==keys.down then selected=selected%#rows()+1; resetPending=false
   elseif a==keys.left then if tab>1 then adjust(-1) else switch((tab-2)%4+1) end
