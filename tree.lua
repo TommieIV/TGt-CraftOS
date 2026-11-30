@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.4.4
+-- TGt CraftOS | TREE-001 v0.4.5
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
 local fields={
@@ -168,6 +168,7 @@ local function activate()
   active=snapshot(); manual(3,active.boneRPM,active.boneTest,"GROWING"); growthEnd=now()+active.boneTimeout
  end
 end
+local speeds={"?","?","?"}
 local function draw()
  local w,h=term.getSize()
  term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); hit={}
@@ -176,7 +177,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4.4",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4.5",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -188,8 +189,7 @@ local function draw()
  end
  line(3,mode.." | "..phase, fault and colors.red or colors.lime)
  line(4,"Tree: "..(sensor() and "YES" or "NO").." | Cycles: "..cfg.cycles)
- local speeds={}
- for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
+
  line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
  if tab==2 and mode~="IDLE" then line(7,"Saw target RPM: "..commanded[1]) end
  line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-now())) or ("Locks: "..(cfg.sawLocked==1 and "S " or "- ")..(cfg.plantLocked==1 and "P " or "- ")..(cfg.boneLocked==1 and "B" or "-"))),fault and colors.red or colors.lightGray)
@@ -219,6 +219,13 @@ local function draw()
  end
  if not editing then line(h,"Tab: page | X: STOP | H: home",colors.yellow) end
 end
+local digitKeys={}
+local digitNames={"zero","one","two","three","four","five","six","seven","eight","nine"}
+for i,n in ipairs(digitNames) do
+ if keys[n] then digitKeys[keys[n]]=tostring(i-1) end
+ if keys["numPad"..(i-1)] then digitKeys[keys["numPad"..(i-1)]]=tostring(i-1) end
+end
+for n,v in pairs({minus="-",period=".",numPadSubtract="-",numPadDecimal="."}) do if keys[n] then digitKeys[keys[n]]=v end end
 local function event(e,a,b,c)
  if e=="key" and a==keys.x then editing=nil; halt(); return end
  if editing then
@@ -232,14 +239,16 @@ local function event(e,a,b,c)
     for _,v in ipairs(hit) do if v[4]=="tab" and b>=v[1] and b<=v[2] then switch(v[5]); return end end
    end
   end
-  if e=="char" and a:match("^[0-9%.%-]$") and #editing<16 then if replaceInput then editing=""; replaceInput=false end; editing=editing..a; editError=nil
-  elseif e=="paste" and a:match("^[0-9%.%-]+$") and #a<=16 then editing=a; editError=nil
+  if e=="key" and digitKeys[a] then
+   if replaceInput then editing=""; replaceInput=false end
+   if #editing<16 then editing=editing..digitKeys[a] end; editError=nil
+  elseif e=="paste" and a:match("^[0-9%.%-]+$") and #a<=16 then editing=a; replaceInput=false; editError=nil
   elseif e=="key" then
    if a==keys.escape or a==keys.c then editing=nil
    elseif a==keys.tab then switch(tab%4+1)
    elseif a==keys.backspace then replaceInput=false; editing=editing:sub(1,-2); editError=nil
-   elseif a==keys.delete then editing=""; editError=nil
-   elseif a==keys.enter then
+   elseif a==keys.delete then editing=""; replaceInput=false; editError=nil
+   elseif a==keys.enter or a==keys.numPadEnter then
     local f=fields[selected]; local n=tonumber(editing)
     if n and n>=f[3] and n<=f[4] and n~=0 and (not f[2]:find("RPM") or n==math.floor(n)) then change(f,n); editing=nil
     else editError="Invalid value (nonzero, in range)" end
@@ -273,22 +282,35 @@ local function event(e,a,b,c)
 end
 local function main()
  halt("Standby"); load(); draw()
- local timer=os.startTimer(0.1)
- while not exiting do
-  local e,a,b,c=os.pullEventRaw()
-  if e=="terminate" then break end
-  local ok,err=pcall(function()
+ local function controller()
+  local timer=os.startTimer(0.1)
+  while true do
+   local e,a=os.pullEventRaw()
+   if e=="terminate" then return end
    if e=="timer" and a==timer then timer=os.startTimer(0.1) end
    if e=="timer" and a==stageTimer then stageTimer=nil; deadline=now() end
-   tick()
-   if e~="timer" and e~="redstone" then event(e,a,b,c) end
-  end)
-  if not ok then
-   fail(err)
-   if e=="timer" and a==timer then timer=os.startTimer(0.1) end
+   local ok,err=pcall(tick)
+   if not ok then fail(err) end
   end
-  draw()
  end
+ local function ui()
+  while not exiting do
+   local e,a,b,c=os.pullEventRaw()
+   if e=="terminate" then return end
+   if e~="timer" and e~="redstone" then
+    local ok,err=pcall(event,e,a,b,c)
+    if not ok then fail(err) end
+   end
+   draw()
+  end
+ end
+ local function telemetry()
+  while true do
+   for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
+   sleep(0.2)
+  end
+ end
+ parallel.waitForAny(controller,ui,telemetry)
 end
 local ok,err=pcall(main)
 local stopped,why=stopAll()
