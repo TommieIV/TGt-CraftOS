@@ -1,6 +1,6 @@
--- TGt CraftOS | TREE-001 v0.4.5
+-- TGt CraftOS | TREE-001 v0.4.6
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
-local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
+local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0}
 local fields={
  {"Extend RPM","extendRPM",-256,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
  {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,256,1},
@@ -19,6 +19,7 @@ local function load()
  if type(d)~="table" then return end
  for _,v in ipairs(allFields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
  for _,k in ipairs(locks) do if d[k]==1 then cfg[k]=1 end end
+ if d.boneEnabled==1 then cfg.boneEnabled=1 end
  if type(d.cycles)=="number" and d.cycles>=0 then cfg.cycles=math.floor(d.cycles) end
 end
 local mode,phase,fault="IDLE","Standby",nil
@@ -52,7 +53,11 @@ local function stage(p,t)
 end
 local function extend() drive(1,active.extendRPM); stage("EXTENDING",active.extendTime) end
 local function grow()
- if sensor() then extend() else growthEnd=now()+active.boneTimeout; drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
+ if sensor() then extend()
+ elseif active.boneEnabled==0 then
+  if stageTimer then os.cancelTimer(stageTimer); stageTimer=nil end
+  deadline=nil; phase="WAITING FOR TREE"
+ else growthEnd=now()+active.boneTimeout; drive(3,active.boneRPM); stage("GROWING",active.boneTest) end
 end
 local function beginCycle()
  active=snapshot()
@@ -60,7 +65,7 @@ local function beginCycle()
 end
 local function startAuto()
  if mode~="IDLE" then return end
- if cfg.sawLocked~=1 or cfg.plantLocked~=1 or cfg.boneLocked~=1 then fail("Lock all three calibrations first"); return end
+ if cfg.sawLocked~=1 or cfg.plantLocked~=1 or (cfg.boneEnabled==1 and cfg.boneLocked~=1) then fail("Lock required calibrations first"); return end
  if cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
  fault=nil; local ok,err=stopAll(); if not ok then fail(err); return end
  active=snapshot(); mode="AUTO"; drive(1,active.retractRPM); stage("HOMING",active.retractTime)
@@ -74,6 +79,10 @@ local function tick()
  if mode=="IDLE" then return end
  for _,n in ipairs(names) do assert(peripheral.isPresent(n),"Disconnected: "..n) end
  if mode=="MANUAL" and manualMotor==3 and sensor() then halt("Tree detected - bone stopped"); return end
+ if phase=="WAITING FOR TREE" then
+  if sensor() then extend() end
+  return
+ end
  if phase=="GROWING" or phase=="BONE PAUSE" then
   if sensor() then stop(3); if mode=="AUTO" then extend() else halt("Growth test complete") end; return end
   if now()>=growthEnd then fail("Tree growth timeout"); return end
@@ -116,7 +125,7 @@ local function actions()
  else return {"Test single pulse","Test repeated pulses"} end
 end
 local function rows()
- if tab==1 then return {"START AUTO","STOP ALL",resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"} end
+ if tab==1 then return {"START AUTO","STOP ALL","Growth: "..(cfg.boneEnabled==1 and "Bone meal" or "Natural"),resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"} end
  local a={}
  for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
  for _,v in ipairs(actions()) do a[#a+1]=v end
@@ -140,8 +149,10 @@ local function activate()
   if selected==1 then startAuto()
   elseif selected==2 then halt()
   elseif selected==3 and mode=="IDLE" then
+   cfg.boneEnabled=1-cfg.boneEnabled; save(); fault=nil
+  elseif selected==4 and mode=="IDLE" then
    if resetPending then cfg.cycles=0; save(); resetPending=false else resetPending=true end
-  elseif selected==4 then halt(); exiting=true end
+  elseif selected==5 then halt(); exiting=true end
   return
  end
  local a=rows(); local action=a[selected]
@@ -177,7 +188,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4.5",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4.6",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -188,7 +199,7 @@ local function draw()
   x=x+len+1
  end
  line(3,mode.." | "..phase, fault and colors.red or colors.lime)
- line(4,"Tree: "..(sensor() and "YES" or "NO").." | Cycles: "..cfg.cycles)
+ line(4,"Tree:"..(sensor() and "YES" or "NO").." | Cycles:"..cfg.cycles.." | "..(cfg.boneEnabled==1 and "Bone" or "Natural"))
 
  line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
  if tab==2 and mode~="IDLE" then line(7,"Saw target RPM: "..commanded[1]) end
