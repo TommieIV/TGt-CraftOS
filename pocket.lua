@@ -1,0 +1,90 @@
+-- TGt CraftOS Pocket v0.1
+local protocol="tgt.craftos.v1"
+local opened=false
+for _,n in ipairs(peripheral.getNames()) do
+ if peripheral.getType(n)=="modem" and peripheral.call(n,"isWireless") then rednet.open(n); opened=true end
+end
+if not opened then error("Wireless modem required") end
+local nodes,ids={},{}
+local index,page,request=1,1,0
+local notice="Discovering..."
+local pending
+local actions={{"START AUTO","start"},{"STOP ALL","stop"},{"Extend saw","extend"},{"Retract saw","retract"},{"Full cut cycle","cut"},{"Plant sapling","plant"},{"Bone pulse","bone"},{"Bone repeat","bone_repeat"},{"Toggle growth","growth_toggle"}}
+local selected=1
+local function now() return os.epoch("utc")/1000 end
+local function current() return nodes[ids[index]] end
+local function send(action)
+ local n=current()
+ if not n or now()-n.seen>5 then notice="Offline - not sent"; return end
+ if pending and action~="stop" then notice="Awaiting reply"; return end
+ request=request+1
+ rednet.send(n.sender,{v=1,kind="command",node=n.data.node,action=action,request=request},protocol)
+ pending={id=request,time=now(),sender=n.sender}; notice="Sent: "..action
+end
+local function draw()
+ local w,h=term.getSize()
+ term.setBackgroundColor(colors.black); term.clear()
+ local function line(y,s,col)
+  if y>h then return end
+  term.setCursorPos(1,y); term.setTextColor(col or colors.white); term.write(tostring(s):sub(1,w))
+ end
+ line(1,"TGt Pocket | "..page.."/3",colors.red)
+ local n=current()
+ if n then
+  local d=n.data; local online=now()-n.seen<=5
+  line(2,d.node.." "..(online and "ONLINE" or "OFFLINE"),online and colors.lime or colors.red)
+  if page==1 then
+   line(3,d.mode.." "..d.phase); line(4,"Tree: "..tostring(d.tree))
+   line(5,"Cycles: "..d.cycles.." "..d.growth)
+   line(6,"Saw: "..tostring(d.rpm[1]))
+   line(7,"Plant: "..tostring(d.rpm[2]))
+   line(8,"Bone: "..tostring(d.rpm[3]))
+   line(9,d.remaining and string.format("Time: %.1fs",d.remaining) or "No timer")
+   line(10,"Fault: "..tostring(d.fault or "none"))
+   line(11,"Version: "..d.version)
+  elseif page==2 then
+   local count=math.max(1,h-5); local offset=math.max(0,selected-count)
+   for i=1,count do local a=actions[i+offset]; if a then line(i+2,(selected==i+offset and "> " or "  ")..a[1],a[2]=="stop" and colors.red or colors.white) end end
+  else
+   local c=d.calibration
+   line(3,"Saw: "..c.extendRPM.."/"..c.retractRPM)
+   line(4,"Ext/Cut/Ret: "..c.extendTime.."/"..c.cutTime.."/"..c.retractTime)
+   line(5,"Plant: "..c.plantRPM.." "..c.plantTime.."s")
+   line(6,"Bone: "..c.boneRPM.." "..c.boneTest.."s")
+   line(7,"Pause: "..c.bonePause.."s")
+   line(8,"Timeout: "..c.boneTimeout.."s")
+   line(9,"Locks: "..c.sawLocked.."/"..c.plantLocked.."/"..c.boneLocked)
+  end
+ else line(3,"No machines found") end
+ line(h-2,notice,colors.yellow)
+ line(h-1,"Tab page | N next node")
+ line(h,"X STOP | Enter run | Q exit")
+end
+rednet.broadcast({v=1,kind="discover"},protocol)
+local timer=os.startTimer(1)
+while true do
+ draw()
+ local e,a,b,c=os.pullEvent()
+ if e=="timer" and a==timer then
+  rednet.broadcast({v=1,kind="discover"},protocol); timer=os.startTimer(1)
+  if pending and now()-pending.time>5 then pending=nil; notice="No reply - check status" end
+ elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.v==1 then
+  if b.kind=="status" and b.device=="tree" then
+   if not nodes[a] then ids[#ids+1]=a end
+   nodes[a]={sender=a,data=b,seen=now()}
+  elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
+   pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
+  end
+ elseif e=="key" then
+  if a==keys.q then break
+  elseif a==keys.x then send("stop")
+  elseif a==keys.tab then page=page%3+1
+  elseif a==keys.n and #ids>0 then index=index%#ids+1
+  elseif page==2 then
+   if a==keys.up then selected=(selected-2)%#actions+1
+   elseif a==keys.down then selected=selected%#actions+1
+   elseif a==keys.enter then send(actions[selected][2]) end
+  end
+ end
+end
+term.clear(); term.setCursorPos(1,1)
