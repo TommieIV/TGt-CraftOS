@@ -1,9 +1,9 @@
--- TGt CraftOS | TREE-001 v0.2
+-- TGt CraftOS | TREE-001 v0.3
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,cycleDelay=1,cycles=0}
 local fields={
- {"Extend RPM","extendRPM",1,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
- {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,-1,1},
+ {"Extend RPM","extendRPM",-256,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
+ {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,256,1},
  {"Retract seconds","retractTime",0.1,3600,0.5},{"Planter RPM","plantRPM",-256,256,1},
  {"Plant seconds","plantTime",0.1,3600,0.5},{"Bone meal RPM","boneRPM",-256,256,1},
  {"Growth timeout","boneTimeout",0.1,3600,1},{"Bone test seconds","boneTest",0.1,3600,0.5},
@@ -50,6 +50,7 @@ local function beginCycle()
 end
 local function startAuto()
  if mode~="IDLE" then return end
+ if cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
  fault=nil; local ok,err=stopAll(); if not ok then fail(err); return end
  active=snapshot(); mode="AUTO"; drive(1,active.retractRPM); stage("HOMING",active.retractTime)
 end
@@ -80,16 +81,18 @@ local tabs={"Overview","Manual","Settings"}
 local exiting=false
 local hit={}
 local resetPending=false
+local editing=nil
+local editError=nil
 local function rows()
  if tab==1 then return {"START AUTO","STOP ALL",resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"}
  elseif tab==2 then return {"Extend saw","Retract saw","Test planter","Test bone meal","STOP ALL"}
  else
   local a={}
   for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
-  a[#a+1]="Save settings"; return a
+  a[#a+1]="Reverse saw direction"; a[#a+1]="Save settings"; return a
  end
 end
-local function switch(t) tab=t; selected=1; offset=0; resetPending=false end
+local function switch(t) editing=nil; editError=nil; tab=t; selected=1; offset=0; resetPending=false end
 local function adjust(dir)
  local f=fields[selected]; if tab~=3 or not f then return end
  local n=math.max(f[3],math.min(f[4],cfg[f[2]]+dir*f[5]))
@@ -109,7 +112,9 @@ local function activate()
   elseif selected==3 then manual(2,cfg.plantRPM,cfg.plantTime,"Manual planter")
   elseif selected==4 then manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
   elseif selected==5 then halt() end
- elseif selected>#fields then save() else adjust(1) end
+ elseif selected==#fields+1 then
+  cfg.extendRPM=-cfg.extendRPM; cfg.retractRPM=-cfg.retractRPM; save()
+ elseif selected>#fields then save() else editing=""; editError=nil end
 end
 local function draw()
  local w,h=term.getSize()
@@ -119,7 +124,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.2",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.3",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -135,7 +140,7 @@ local function draw()
  for i=1,3 do local ok,v=pcall(function() return motor(i).getSpeed() end); speeds[i]=ok and tostring(v) or "ERR" end
  line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3])
  line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-os.clock())) or "Ready"),fault and colors.red or colors.lightGray)
- local a=rows(); local count=math.max(1,h-9)
+ local a=rows(); local count=math.max(1,h-(editing and 10 or 9))
  if selected<=offset then offset=selected-1 end
  if selected>offset+count then offset=selected-count end
  offset=math.max(0,math.min(offset,math.max(0,#a-count)))
@@ -152,12 +157,32 @@ local function draw()
    hit[#hit+1]={1,w,y,"row",i}
   end
  end
- line(h-1,tab==3 and "Up/Down select | Left/Right edit" or "Arrows select | Enter activate",colors.lightGray)
+ if editing then
+  line(h-2,fields[selected][1]..": "..editing.."_",colors.white,colors.blue)
+  line(h-1,editError or "Enter save | Esc cancel | Backspace",editError and colors.red or colors.lightGray)
+ else
+ line(h-1,tab==3 and "Enter type | Left/Right adjust" or "Arrows select | Enter activate",colors.lightGray)
+ end
  line(h,"Tab: page | X: STOP | Esc: overview",colors.yellow)
 end
 local function event(e,a,b,c)
+ if e=="key" and a==keys.x then editing=nil; halt(); return end
+ if editing then
+  if e=="char" and a:match("^[0-9%.%-]$") and #editing<16 then editing=editing..a; editError=nil
+  elseif e=="paste" and a:match("^[0-9%.%-]+$") and #a<=16 then editing=a; editError=nil
+  elseif e=="key" then
+   if a==keys.escape then editing=nil
+   elseif a==keys.backspace then editing=editing:sub(1,-2); editError=nil
+   elseif a==keys.delete then editing=""; editError=nil
+   elseif a==keys.enter then
+    local f=fields[selected]; local n=tonumber(editing)
+    if n and n>=f[3] and n<=f[4] and n~=0 and (not f[2]:find("RPM") or n==math.floor(n)) then cfg[f[2]]=n; save(); editing=nil
+    else editError="Invalid value (nonzero, in range)" end
+   end
+  end
+  return
+ end
  if e=="key" then
-  if a==keys.x then halt(); return end
   if a==keys.tab then switch(tab%3+1)
   elseif a==keys.escape then switch(1)
   elseif a==keys.up then selected=(selected-2)%#rows()+1; resetPending=false
@@ -173,7 +198,7 @@ local function event(e,a,b,c)
      if selected~=v[5] then resetPending=false end
      selected=v[5]
      if v[4]=="minus" then adjust(-1) elseif v[4]=="plus" then adjust(1)
-     elseif tab~=3 or not fields[selected] then activate() end
+     else activate() end
     end
     break
    end
