@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.4
+-- TGt CraftOS | TREE-001 v0.4.1
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
 local fields={
@@ -101,7 +101,7 @@ local editing=nil
 local editError=nil
 local function actions()
  if tab==2 then return {"Reverse saw direction","Test extension","Test full cut cycle","Test retraction"}
- elseif tab>1 then return {"Test planter"}
+ elseif tab==3 then return {"Test planter"}
  else return {"Test single pulse","Test repeated pulses"} end
 end
 local function rows()
@@ -163,7 +163,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4.1",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
