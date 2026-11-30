@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.4.6
+-- TGt CraftOS | TREE-001 v0.5.0
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0}
 local fields={
@@ -188,7 +188,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4.6",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.5.0",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -291,27 +291,57 @@ local function event(e,a,b,c)
  elseif e=="mouse_scroll" then selected=math.max(1,math.min(#rows(),selected+a)); resetPending=false
  end
 end
+local protocol="tgt.craftos.v1"
+local node="TREE-001"
+local function wireless()
+ for _,n in ipairs(peripheral.getNames()) do
+  if peripheral.getType(n)=="modem" and peripheral.call(n,"isWireless") then rednet.open(n); return true end
+ end
+ return false
+end
+local function status()
+ return {v=1,kind="status",node=node,device="tree",version="0.5.0",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
+end
+local function remote(sender,m)
+ if type(m)~="table" or m.v~=1 then return end
+ if m.kind=="discover" or (m.kind=="status" and m.node==node) then rednet.send(sender,status(),protocol); return end
+ if m.kind~="command" or m.node~=node then return end
+ local cmd=m.action
+ local ok,reason=true,nil
+ if cmd=="stop" then halt("Remote stop")
+ elseif mode~="IDLE" then ok=false; reason="Busy: stop first"
+ elseif cmd=="start" then startAuto(); if mode~="AUTO" then ok=false; reason=fault end
+ elseif cmd=="growth_toggle" then cfg.boneEnabled=1-cfg.boneEnabled; save()
+ elseif cmd=="extend" then manual(1,cfg.extendRPM,cfg.extendTime,"Manual extend")
+ elseif cmd=="retract" then manual(1,cfg.retractRPM,cfg.retractTime,"Manual retract")
+ elseif cmd=="cut" then
+  if cfg.extendRPM*cfg.retractRPM>=0 then ok=false; reason="Saw RPM signs must oppose"
+  else active=snapshot(); manual(1,active.extendRPM,active.extendTime+active.cutTime,"SAW TEST CUT") end
+ elseif cmd=="plant" then manual(2,cfg.plantRPM,cfg.plantTime,"Manual planter")
+ elseif cmd=="bone" or cmd=="bone_repeat" then
+  if sensor() then ok=false; reason="Tree already detected"
+  elseif cmd=="bone" then manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
+  else active=snapshot(); growthEnd=now()+active.boneTimeout; manual(3,active.boneRPM,active.boneTest,"GROWING") end
+ else ok=false; reason="Unknown action" end
+ rednet.send(sender,{v=1,kind="ack",node=node,request=m.request,ok=ok,reason=reason},protocol)
+ rednet.send(sender,status(),protocol)
+end
 local function main()
- halt("Standby"); load(); draw()
+ halt("Standby"); load(); local online=wireless(); draw()
  local function controller()
   local timer=os.startTimer(0.1)
-  while true do
-   local e,a=os.pullEventRaw()
-   if e=="terminate" then return end
-   if e=="timer" and a==timer then timer=os.startTimer(0.1) end
-   if e=="timer" and a==stageTimer then stageTimer=nil; deadline=now() end
-   local ok,err=pcall(tick)
-   if not ok then fail(err) end
-  end
- end
- local function ui()
   while not exiting do
    local e,a,b,c=os.pullEventRaw()
    if e=="terminate" then return end
-   if e~="timer" and e~="redstone" then
-    local ok,err=pcall(event,e,a,b,c)
-    if not ok then fail(err) end
-   end
+   if e=="timer" and a==timer then timer=os.startTimer(0.1) end
+   if e=="timer" and a==stageTimer then stageTimer=nil; deadline=now() end
+   local ok,err=pcall(function()
+    if e=="key" and a==keys.x then event(e,a,b,c)
+    elseif online and e=="rednet_message" and c==protocol then remote(a,b)
+    elseif e~="timer" and e~="redstone" then event(e,a,b,c) end
+    tick()
+   end)
+   if not ok then fail(err) end
    draw()
   end
  end
@@ -321,7 +351,7 @@ local function main()
    sleep(0.2)
   end
  end
- parallel.waitForAny(controller,ui,telemetry)
+ parallel.waitForAny(controller,telemetry)
 end
 local ok,err=pcall(main)
 local stopped,why=stopAll()
