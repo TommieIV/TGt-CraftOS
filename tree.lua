@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.4.1
+-- TGt CraftOS | TREE-001 v0.4.2
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0}
 local fields={
@@ -66,6 +66,7 @@ end
 local function tick()
  if mode=="IDLE" then return end
  for _,n in ipairs(names) do assert(peripheral.isPresent(n),"Disconnected: "..n) end
+ if mode=="MANUAL" and manualMotor==3 and sensor() then halt("Tree detected - bone stopped"); return end
  if phase=="GROWING" or phase=="BONE PAUSE" then
   if sensor() then stop(3); if mode=="AUTO" then extend() else halt("Growth test complete") end; return end
   if os.clock()>=growthEnd then fail("Tree growth timeout"); return end
@@ -149,7 +150,9 @@ local function activate()
   if cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
   active=snapshot(); manual(1,active.extendRPM,active.extendTime+active.cutTime,"SAW TEST CUT")
  elseif action=="Test planter" then manual(2,cfg.plantRPM,cfg.plantTime,"Manual planter")
- elseif action=="Test single pulse" then manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
+ elseif action=="Test single pulse" then
+  if sensor() then halt("Tree already detected"); return end
+  manual(3,cfg.boneRPM,cfg.boneTest,"Manual bone meal")
  elseif action=="Test repeated pulses" then
   if sensor() then halt("Tree already detected"); return end
   active=snapshot(); manual(3,active.boneRPM,active.boneTest,"GROWING"); growthEnd=os.clock()+active.boneTimeout
@@ -163,7 +166,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.4.1",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.4.2",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -253,6 +256,7 @@ local function main()
   if e=="terminate" then break end
   local ok,err=pcall(function()
    if e=="timer" and a==timer then tick(); timer=os.startTimer(0.1)
+   elseif e=="redstone" then tick()
    else event(e,a,b,c) end
   end)
   if not ok then
