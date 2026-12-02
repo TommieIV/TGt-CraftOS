@@ -1,6 +1,6 @@
--- TGt CraftOS | TREE-001 v0.6.0
+-- TGt CraftOS | TREE-001 v0.7.0
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
-local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0,resumeAuto=1,autoRequested=0,sapLow=16,boneLow=32,boneFallback=0,boneHopper="minecraft:hopper_0",boneDeployer="create:deployer_0",sapHopper="minecraft:hopper_1",sapDeployer="create:deployer_1",output="sophisticatedstorage:barrel_0"}
+local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0,resumeAuto=1,autoRequested=0,recycle=1,reserve=64,recycled=0,sapLow=16,boneLow=32,boneFallback=0,boneHopper="minecraft:hopper_0",boneDeployer="create:deployer_0",sapHopper="minecraft:hopper_1",sapDeployer="create:deployer_1",output="sophisticatedstorage:barrel_0"}
 local fields={
  {"Extend RPM","extendRPM",-256,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
  {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,256,1},
@@ -9,6 +9,7 @@ local fields={
  {"Growth timeout","boneTimeout",0.1,3600,1},{"Bone test seconds","boneTest",0.1,3600,0.5},
  {"Cycle delay","cycleDelay",0.1,3600,0.5},{"Pulse pause","bonePause",0.1,3600,0.5}}
 fields[13]={"Sapling warning","sapLow",1,99999,1}; fields[14]={"Bone warning","boneLow",1,99999,1}
+fields[15]={"Sapling reserve","reserve",1,320,1}
 local allFields=fields
 local locks={"sawLocked","plantLocked","boneLocked"}
 local function save()
@@ -21,6 +22,8 @@ local function load()
  for _,v in ipairs(allFields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
  for _,k in ipairs(locks) do if d[k]==1 then cfg[k]=1 end end
  for _,k in ipairs({"boneHopper","boneDeployer","sapHopper","sapDeployer","output"}) do if type(d[k])=="string" then cfg[k]=d[k] end end
+ if d.recycle==0 then cfg.recycle=0 end
+ if type(d.recycled)=="number" and d.recycled>=0 then cfg.recycled=math.floor(d.recycled) end
  if d.boneFallback==1 then cfg.boneFallback=1 end
  if d.resumeAuto==0 then cfg.resumeAuto=0 end
  if d.autoRequested==1 then cfg.autoRequested=1 end
@@ -73,13 +76,33 @@ local function scan()
  a.sapD=readInventory(cfg.sapDeployer,"minecraft:birch_sapling")
  a.boneH=readInventory(cfg.boneHopper,"minecraft:bone_meal")
  a.boneD=readInventory(cfg.boneDeployer,"minecraft:bone_meal")
- a.items,a.used=readInventory(cfg.output)
+ a.items,a.used=0,0; a.contents={}
+ for _,v in pairs(peripheral.call(cfg.output,"list")) do
+  a.items=a.items+v.count; a.used=a.used+1
+  a.contents[v.name]=(a.contents[v.name] or 0)+v.count
+ end
  a.slots=peripheral.call(cfg.output,"size")
  a.sap=a.sapH+a.sapD; a.bone=a.boneH+a.boneD
  a.ready=true
  end)
  if not ok then a.error=tostring(err) end
  supply=a
+end
+local function recycleSaplings()
+ if mode~="AUTO" or cfg.recycle~=1 or not supply.ready then return end
+ local need=cfg.reserve-supply.sapH
+ if need<=0 then return end
+ for slot,v in pairs(peripheral.call(cfg.output,"list")) do
+  if mode~="AUTO" or cfg.recycle~=1 then return end
+  if v.name=="minecraft:birch_sapling" then
+   local detail=peripheral.call(cfg.output,"getItemDetail",slot)
+   if detail and detail.name=="minecraft:birch_sapling" then
+    local moved=peripheral.call(cfg.output,"pushItems",cfg.sapHopper,slot,math.min(need,detail.count))
+    if moved>0 then cfg.recycled=cfg.recycled+moved; save(); need=need-moved end
+    if need<=0 then break end
+   end
+  end
+ end
 end
 local function waitFor(p)
  if stageTimer then os.cancelTimer(stageTimer); stageTimer=nil end
@@ -153,9 +176,9 @@ local function tick()
  end
 end
 local tab,selected,offset=1,1,0
-local tabs={"Overview","Saw","Plant","Bone","Supply"}
+local tabs={"Overview","Saw","Plant","Bone","Supply","Stock"}
 local groups={{},{allFields[1],allFields[2],allFields[3],allFields[4],allFields[5]},{allFields[6],allFields[7]},{allFields[8],allFields[10],allFields[12],allFields[9]}}
-groups[5]={allFields[13],allFields[14]}
+groups[5]={allFields[13],allFields[14],allFields[15]}; groups[6]={}
 groups[4][2][1]="Pulse seconds"
 fields=groups[1]
 local exiting=false
@@ -171,7 +194,8 @@ local function actions()
 end
 local function rows()
  if tab==1 then return {"START AUTO","STOP ALL","Growth: "..(cfg.boneEnabled==1 and "Bone meal" or "Natural"),resetPending and "CONFIRM RESET" or "Reset counter","Exit controller","Resume on boot: "..(cfg.resumeAuto==1 and "ON" or "OFF")} end
- if tab==5 then return {"Sapling warning: "..cfg.sapLow,"Bone warning: "..cfg.boneLow,"Empty bone: "..(cfg.boneFallback==1 and "Natural" or "Wait"),"Saplings H/D: "..(supply.sapH or "?").."/"..(supply.sapD or "?"),"Bone meal H/D: "..(supply.boneH or "?").."/"..(supply.boneD or "?"),"Output slots: "..(supply.used or "?").."/"..(supply.slots or "?"),"STOP ALL"} end
+ if tab==6 then local a={"Total items: "..(supply.items or "?"),"Recycled: "..cfg.recycled}; local ids={} for id in pairs(supply.contents or {}) do ids[#ids+1]=id end; table.sort(ids); for _,id in ipairs(ids) do a[#a+1]=supply.contents[id].." "..id:gsub("^minecraft:","") end; a[#a+1]="STOP ALL"; return a end
+ if tab==5 then return {"Sapling warning: "..cfg.sapLow,"Bone warning: "..cfg.boneLow,"Sapling reserve: "..cfg.reserve,"Recycle: "..(cfg.recycle==1 and "ON" or "OFF"),"Empty bone: "..(cfg.boneFallback==1 and "Natural" or "Wait"),"Saplings H/D: "..(supply.sapH or "?").."/"..(supply.sapD or "?"),"Bone meal H/D: "..(supply.boneH or "?").."/"..(supply.boneD or "?"),"Output slots: "..(supply.used or "?").."/"..(supply.slots or "?"),"STOP ALL"} end
  local a={}
  for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
  for _,v in ipairs(actions()) do a[#a+1]=v end
@@ -202,8 +226,10 @@ local function activate()
   elseif selected==6 and mode=="IDLE" then cfg.resumeAuto=1-cfg.resumeAuto; save() end
   return
  end
- if tab==5 and selected==3 and mode=="IDLE" then cfg.boneFallback=1-cfg.boneFallback; save(); return end
+ if tab==5 and selected==4 and mode=="IDLE" then cfg.recycle=1-cfg.recycle; save(); return end
+ if tab==5 and selected==5 and mode=="IDLE" then cfg.boneFallback=1-cfg.boneFallback; save(); return end
  local a=rows(); local action=a[selected]
+ if tab==6 then if action=="STOP ALL" then halt() end; return end
  if action=="STOP ALL" then halt(); return end
  if mode~="IDLE" then return end
  if fields[selected] then
@@ -236,7 +262,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.6.0",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.7.0",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -250,7 +276,7 @@ local function draw()
  line(4,"Tree:"..(sensor() and "YES" or "NO").." | Cycles:"..cfg.cycles.." | "..(cfg.boneEnabled==1 and "Bone" or "Natural"))
 
  if tab==5 then line(5,"Saplings:"..(supply.sap or "?").." Bone:"..(supply.bone or "?"),supply.ready and (supply.sap<cfg.sapLow or (cfg.boneEnabled==1 and supply.bone<cfg.boneLow)) and colors.yellow or colors.white) else line(5,"Saw:"..speeds[1].." Plant:"..speeds[2].." Bone:"..speeds[3]) end
- if not supply.ready then line(7,"Inventory unavailable",colors.yellow) elseif supply.sap<cfg.sapLow or (cfg.boneEnabled==1 and supply.bone<cfg.boneLow) then line(7,"LOW SUPPLIES",colors.yellow) end
+ if supply.recycleError then line(7,"Recycle error: "..supply.recycleError,colors.yellow) elseif not supply.ready then line(7,"Inventory unavailable",colors.yellow) elseif supply.sap<cfg.sapLow or (cfg.boneEnabled==1 and supply.bone<cfg.boneLow) then line(7,"LOW SUPPLIES",colors.yellow) end
  if tab==2 and mode~="IDLE" then line(7,"Saw target RPM: "..commanded[1]) end
  line(6,fault and ("FAULT: "..fault) or (deadline and string.format("Remaining: %.1fs",math.max(0,deadline-now())) or ("Locks: "..(cfg.sawLocked==1 and "S " or "- ")..(cfg.plantLocked==1 and "P " or "- ")..(cfg.boneLocked==1 and "B" or "-"))),fault and colors.red or colors.lightGray)
  local a=rows(); local count=math.max(1,h-(editing and 10 or 9))
@@ -305,7 +331,7 @@ local function event(e,a,b,c)
   elseif e=="paste" and a:match("^[0-9%.%-]+$") and #a<=16 then editing=a; replaceInput=false; editError=nil
   elseif e=="key" then
    if a==keys.escape or a==keys.c then editing=nil
-   elseif a==keys.tab then switch(tab%5+1)
+   elseif a==keys.tab then switch(tab%6+1)
    elseif a==keys.backspace then replaceInput=false; editing=editing:sub(1,-2); editError=nil
    elseif a==keys.delete then editing=""; replaceInput=false; editError=nil
    elseif a==keys.enter or a==keys.numPadEnter then
@@ -317,12 +343,12 @@ local function event(e,a,b,c)
   return
  end
  if e=="key" then
-  if a==keys.tab then switch(tab%5+1)
+  if a==keys.tab then switch(tab%6+1)
   elseif a==keys.escape or a==keys.h then switch(1)
   elseif a==keys.up then selected=(selected-2)%#rows()+1; resetPending=false
   elseif a==keys.down then selected=selected%#rows()+1; resetPending=false
-  elseif a==keys.left then if tab>1 then adjust(-1) else switch((tab-2)%5+1) end
-  elseif a==keys.right then if tab>1 then adjust(1) else switch(tab%5+1) end
+  elseif a==keys.left then if tab>1 then adjust(-1) else switch((tab-2)%6+1) end
+  elseif a==keys.right then if tab>1 then adjust(1) else switch(tab%6+1) end
   elseif a==keys.enter then activate() end
  elseif e=="mouse_click" and a==1 then
   for _,v in ipairs(hit) do
@@ -349,7 +375,7 @@ local function wireless()
  return false
 end
 local function status()
- return {v=1,kind="status",node=node,device="tree",version="0.6.0",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,supplies=supply,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
+ return {v=1,kind="status",node=node,device="tree",version="0.7.0",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,supplies=supply,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
 end
 local function remote(sender,m)
  if type(m)~="table" or m.v~=1 then return end
@@ -404,7 +430,7 @@ local function main()
    sleep(0.2)
   end
  end
- local function inventoryTelemetry() while true do scan(); sleep(0.5) end end
+ local function inventoryTelemetry() while true do scan(); local ok,err=pcall(recycleSaplings); if not ok then supply.recycleError=tostring(err) end; sleep(0.5) end end
  parallel.waitForAny(controller,telemetry,inventoryTelemetry)
 end
 local ok,err=pcall(main)
