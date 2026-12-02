@@ -1,6 +1,6 @@
--- TGt CraftOS | TREE-001 v0.5.0
+-- TGt CraftOS | TREE-001 v0.5.1
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
-local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0}
+local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0,resumeAuto=1,autoRequested=0}
 local fields={
  {"Extend RPM","extendRPM",-256,256,1},{"Extend seconds","extendTime",0.1,3600,0.5},
  {"Cut seconds","cutTime",0.1,3600,0.5},{"Retract RPM","retractRPM",-256,256,1},
@@ -19,6 +19,8 @@ local function load()
  if type(d)~="table" then return end
  for _,v in ipairs(allFields) do local n=d[v[2]]; if type(n)=="number" and n>=v[3] and n<=v[4] and n~=0 then cfg[v[2]]=n end end
  for _,k in ipairs(locks) do if d[k]==1 then cfg[k]=1 end end
+ if d.resumeAuto==0 then cfg.resumeAuto=0 end
+ if d.autoRequested==1 then cfg.autoRequested=1 end
  if d.boneEnabled==1 then cfg.boneEnabled=1 end
  if type(d.cycles)=="number" and d.cycles>=0 then cfg.cycles=math.floor(d.cycles) end
 end
@@ -36,10 +38,13 @@ local function stopAll()
  return #failed==0,table.concat(failed,", ")
 end
 local function halt(reason)
+ local clear=cfg.autoRequested==1
+ cfg.autoRequested=0
  if stageTimer then os.cancelTimer(stageTimer); stageTimer=nil end
  mode="IDLE"; deadline=nil; manualMotor=nil; phase=reason or "Stopped"
  local ok,err=stopAll()
  if not ok then fault="Stop failed: "..err end
+ if clear then save() end
 end
 local function fail(err) fault=tostring(err); halt("FAULT") end
 local function sensor() return redstone.getInput("left") end
@@ -68,6 +73,7 @@ local function startAuto()
  if cfg.sawLocked~=1 or cfg.plantLocked~=1 or (cfg.boneEnabled==1 and cfg.boneLocked~=1) then fail("Lock required calibrations first"); return end
  if cfg.extendRPM*cfg.retractRPM>=0 then fail("Saw RPM signs must oppose"); return end
  fault=nil; local ok,err=stopAll(); if not ok then fail(err); return end
+ cfg.autoRequested=1; save()
  active=snapshot(); mode="AUTO"; drive(1,active.retractRPM); stage("HOMING",active.retractTime)
 end
 local function manual(i,rpm,t,p)
@@ -125,7 +131,7 @@ local function actions()
  else return {"Test single pulse","Test repeated pulses"} end
 end
 local function rows()
- if tab==1 then return {"START AUTO","STOP ALL","Growth: "..(cfg.boneEnabled==1 and "Bone meal" or "Natural"),resetPending and "CONFIRM RESET" or "Reset counter","Exit controller"} end
+ if tab==1 then return {"START AUTO","STOP ALL","Growth: "..(cfg.boneEnabled==1 and "Bone meal" or "Natural"),resetPending and "CONFIRM RESET" or "Reset counter","Exit controller","Resume on boot: "..(cfg.resumeAuto==1 and "ON" or "OFF")} end
  local a={}
  for i,f in ipairs(fields) do a[i]=f[1]..": "..cfg[f[2]] end
  for _,v in ipairs(actions()) do a[#a+1]=v end
@@ -152,7 +158,8 @@ local function activate()
    cfg.boneEnabled=1-cfg.boneEnabled; save(); fault=nil
   elseif selected==4 and mode=="IDLE" then
    if resetPending then cfg.cycles=0; save(); resetPending=false else resetPending=true end
-  elseif selected==5 then halt(); exiting=true end
+  elseif selected==5 then halt(); exiting=true
+  elseif selected==6 and mode=="IDLE" then cfg.resumeAuto=1-cfg.resumeAuto; save() end
   return
  end
  local a=rows(); local action=a[selected]
@@ -188,7 +195,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.5.0",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.5.1",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -300,7 +307,7 @@ local function wireless()
  return false
 end
 local function status()
- return {v=1,kind="status",node=node,device="tree",version="0.5.0",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
+ return {v=1,kind="status",node=node,device="tree",version="0.5.1",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
 end
 local function remote(sender,m)
  if type(m)~="table" or m.v~=1 then return end
@@ -327,12 +334,16 @@ local function remote(sender,m)
  rednet.send(sender,status(),protocol)
 end
 local function main()
- halt("Standby"); load(); local online=wireless(); draw()
+ halt("Standby"); load(); local online=wireless()
+ if cfg.resumeAuto==1 and cfg.autoRequested==1 then
+  phase="Recovering"; draw(); sleep(3); startAuto()
+ elseif cfg.autoRequested==1 then cfg.autoRequested=0; save() end
+ draw()
  local function controller()
   local timer=os.startTimer(0.1)
   while not exiting do
    local e,a,b,c=os.pullEventRaw()
-   if e=="terminate" then return end
+   if e=="terminate" then halt("Terminated"); return end
    if e=="timer" and a==timer then timer=os.startTimer(0.1) end
    if e=="timer" and a==stageTimer then stageTimer=nil; deadline=now() end
    local ok,err=pcall(function()
@@ -357,5 +368,5 @@ local ok,err=pcall(main)
 local stopped,why=stopAll()
 term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); term.setCursorPos(1,1)
 print("TREE-001 stopped")
-if not ok then print(tostring(err)) end
+if not ok then cfg.autoRequested=0; pcall(save); print(tostring(err)) end
 if not stopped then print("STOP FAILED: "..why) end
