@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.4.1
+-- TGt CraftOS Pocket v0.4.2
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -51,7 +51,7 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.4.1",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.4.2",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
   local count=math.max(1,h-6)
@@ -77,7 +77,10 @@ local function draw()
      card(y,i==1 and "TOP BANK" or "BOTTOM BANK",{b and string.format(b.pct<1 and "%.6f%%" or "%.2f%%",b.pct) or "No data","",b and tostring(b.energy).." FE" or "--","Gen "..on(d.gen[i]).." | "..rate(i==1 and 4 or 3).." FE/t"})
      if b then bar(y+2,b.pct) end
     end
-    button(1,16,w," "..d.mode.." | Lights "..on(d.lights),function() send(d.lights and "lights_off" or "lights_on") end,d.lights and colors.green or colors.gray)
+    local half=math.floor(w/2)
+    button(1,16,half," LIGHTS "..on(d.lights),function() send(d.lights and "lights_off" or "lights_on") end,d.lights and colors.green or colors.gray)
+    if type(d.dam)=="boolean" then button(half+1,16,w-half,d.dam and " DAM CLOSED" or " DAM OPEN",function() send(d.dam and "dam_open" or "dam_close") end,d.dam and colors.cyan or colors.gray) end
+    put(1,5,w," "..d.mode,colors.lightGray,colors.black)
    else
     card(6,"MAIN DISTRIBUTION",{"Top "..on(d.main0).." | "..rate(4).." FE/t","Bottom "..on(d.main1).." | "..rate(3).." FE/t"})
     card(10,"TRANSFER",{d.tie==0 and "ISOLATED" or d.tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM","B>T "..rate(1).." FE/t","T>B "..rate(2).." FE/t"})
@@ -119,7 +122,7 @@ local function draw()
    button(1,h-3,math.floor(w/2)," ^ UP",function() stockOffset=math.max(0,stockOffset-1) end)
    button(math.floor(w/2)+1,h-3,w-math.floor(w/2)," v DOWN",function() stockOffset=stockOffset+1 end)
   end
-  put(1,h-1,w,power and "L lights | N next" or "X STOP | N next | Tab",colors.lightGray,colors.black)
+  put(1,h-1,w,power and "L lights | D dam | N next" or "X STOP | N next | Tab",colors.lightGray,colors.black)
  end
  put(1,h-2,w,notice,colors.yellow,colors.black)
  put(1,h,w,"Click cards | Q exit",colors.lightGray,colors.black)
@@ -138,6 +141,7 @@ while true do
    nodes[a]={sender=a,data=b,seen=now()}
   elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
    if b.ok and type(b.lights)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.lights=b.lights end
+   if b.ok and type(b.dam)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.dam=b.dam end
    pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
   end
  elseif e=="mouse_click" and a==1 then
@@ -145,6 +149,7 @@ while true do
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"
   if a==keys.q then break
+  elseif a==keys.d and power and not picker and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
   elseif a==keys.l and power and not picker then send(n.data.lights and "lights_off" or "lights_on")
   elseif a==keys.m then picker=not picker
   elseif picker and a==keys.up then nodeOffset=math.max(0,nodeOffset-1)
