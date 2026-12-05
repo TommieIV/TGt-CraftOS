@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.1
+-- TGt CraftOS POWER-001 v0.2
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -54,38 +54,102 @@ local function adjust(delta)
  local other=cfg[(sel%2==1 and "high" or "low")..(sel<=2 and 0 or 1)]
  if (sel%2==1 and v<other) or (sel%2==0 and v>other) then cfg[k]=v; save() end
 end
+local hits={}
 local function draw()
  local w,h=term.getSize()
+ hits={}
  term.setBackgroundColor(colors.black); term.clear()
- local function line(y,s,c) if y<=h then term.setCursorPos(1,y); term.setTextColor(c or colors.white); term.write(tostring(s):sub(1,w)) end end
- line(1,"TGt CraftOS | POWER-001 v0.1",colors.red)
- line(2,pages[page].." | "..(cfg.auto and "AUTO" or "MANUAL"),colors.cyan)
- for i=1,2 do local b=data[i]; if b then line(i+3,string.format("%s %.2f%%  %.2f/%.2f MFE",i==1 and "TOP" or "BOTTOM",b.pct,b.energy/1e6,b.capacity/1e6)) end end
- if flow[4] then line(6,"Main Top: "..flow[4].rate.." Bottom: "..flow[3].rate.." FE/t"); line(7,"Tie B>T: "..flow[1].rate.." T>B: "..flow[2].rate.." FE/t") end
- line(8,"Gen 1: "..on(gen[1]).." | Gen 2: "..on(gen[2]))
- if data[2] then line(9,string.format("Total: %.2f%%",(data[1].energy+data[2].energy)/(data[1].capacity+data[2].capacity)*100)) end
- for i,v in ipairs(rows()) do line(10+i,(sel==i and "> " or "  ")..v,sel==i and colors.yellow or colors.white) end
- line(h-3,fault and ("FAULT: "..fault) or notice,fault and colors.red or colors.yellow)
- line(h-2,"Tab page | Up/Down select")
- line(h-1,"Enter toggle | Left/Right adjust")
- line(h,"X stop generation | Q exit")
+ local function put(x,y,width,str,fg,bg)
+  if y<1 or y>h or x>w then return end
+  width=math.min(width,w-x+1)
+  if width<1 then return end
+  term.setCursorPos(x,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.gray)
+  term.write(string.sub(tostring(str)..string.rep(" ",width),1,width))
+ end
+ local function card(x,y,width,height,title,body,fn,bg)
+  bg=bg or colors.gray
+  for j=0,height-1 do put(x,y+j,width,"",colors.white,bg) end
+  put(x+1,y,width-2,title,colors.lightGray,bg)
+  for j,v in ipairs(body) do if j<height then put(x+1,y+j,width-2,v,colors.white,bg) end end
+  if fn then hits[#hits+1]={x=x,y=y,w=width,h=height,fn=fn} end
+ end
+ local function button(x,y,width,label,fn,bg)
+  put(x,y,width,label,colors.white,bg or colors.gray)
+  hits[#hits+1]={x=x,y=y,w=width,h=1,fn=fn}
+ end
+ local function act(i) return function() sel=i; activate() end end
+ local function rate(i) return flow[i] and tostring(flow[i].rate) or "?" end
+ local function bar(x,y,width,pct)
+  local n=math.max(0,math.min(width,math.floor(width*pct/100+0.5)))
+  put(x,y,width,"",colors.white,colors.lightGray)
+  if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
+ end
+ put(1,1,w,"TGt | POWER-001 v0.2  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ local labels={"HOME","GEN","MAINS","TIES","SETUP"}
+ for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() page=p; sel=1 end,page==i and colors.blue or colors.gray) end
+ local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
+ if page==1 then
+  local total="Waiting for telemetry"
+  if data[2] then total=string.format("%.2f / %.2f MFE  %.1f%%",(data[1].energy+data[2].energy)/1e6,(data[1].capacity+data[2].capacity)/1e6,(data[1].energy+data[2].energy)/(data[1].capacity+data[2].capacity)*100) end
+  card(1,4,w,2,"TOTAL STORED ENERGY",{total})
+  for i=1,2 do local x=i==1 and 1 or right; local width=i==1 and a or b; local d=data[i]
+   card(x,7,width,6,i==1 and "TOP BANK" or "BOTTOM BANK",{d and string.format("%.2f%%  %.2f MFE",d.pct,d.energy/1e6) or "No data","", "Gen: "..on(gen[i]),"Load: "..rate(i==1 and 4 or 3).." FE/t","Main: "..on(i==1 and cfg.main0 or i==2 and cfg.main1)})
+   if d then bar(x+1,9,width-2,d.pct) end
+  end
+  card(1,14,w,2,"TRANSFER",{tie==0 and "ISOLATED" or (tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM")})
+  button(1,16,a," LIGHTS "..on(cfg.lights),act(1),cfg.lights and colors.green or colors.gray)
+ elseif page==2 then
+  card(1,4,w,2,"GENERATION MODE",{cfg.auto and "AUTO - click for manual" or "MANUAL - click for auto"},act(1),colors.blue)
+  for i=1,2 do local x=i==1 and 1 or right; local width=i==1 and a or b; local k=i-1
+   card(x,7,width,5,"GENERATOR "..i,{on(gen[i]),"Start: "..cfg["low"..k].."%","Stop: "..cfg["high"..k].."%",cfg.auto and "Auto controlled" or "Click to toggle"},act(i+1),gen[i] and colors.green or colors.gray)
+  end
+ elseif page==3 then
+  for i=1,2 do local x=i==1 and 1 or right; local width=i==1 and a or b; local f=flow[i==1 and 4 or 3]; local enabled=i==1 and cfg.main0 or i==2 and cfg.main1
+   card(x,4,width,5,i==1 and "TOP MAIN" or "BOTTOM MAIN",{on(enabled),rate(i==1 and 4 or 3).." FE/t","Signal: "..(f and on(f.powered) or "?"),"Click to toggle"},act(i),enabled and colors.green or colors.gray)
+  end
+ elseif page==4 then
+  card(1,4,w,2,"ISOLATE BANKS",{tie==0 and "ACTIVE" or "Click to isolate"},act(1),tie==0 and colors.green or colors.gray)
+  card(1,7,a,4,"BOTTOM > TOP",{rate(1).." FE/t",tie==1 and "ACTIVE" or "OFF","Click to enable"},act(2),tie==1 and colors.green or colors.gray)
+  card(right,7,b,4,"TOP > BOTTOM",{rate(2).." FE/t",tie==2 and "ACTIVE" or "OFF","Click to enable"},act(3),tie==2 and colors.green or colors.gray)
+  put(1,12,w,"Manual transfer only - interlocked",colors.yellow,colors.black)
+ else
+  for i,v in ipairs(rows()) do local y=1+i*3; local j=i
+   card(1,y,w-8,2,v,{sel==i and "Selected" or "Click +/- to adjust"},function() sel=j end)
+   button(w-6,y,3," - ",function() sel=j; adjust(-1) end)
+   button(w-2,y,3," + ",function() sel=j; adjust(1) end)
+  end
+ end
+ if page~=5 then button(right,16,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation stopped" end,colors.red) end
+ put(1,h-2,w,fault and ("FAULT: "..fault) or notice,fault and colors.red or colors.yellow,colors.black)
+ put(1,h-1,w,"Click cards | Tab pages | X stop",colors.lightGray,colors.black)
+ put(1,h,w,"Q exit | Settings: +/-",colors.lightGray,colors.black)
 end
 apply(); safePoll()
-local timer=os.startTimer(0.5)
-while true do
- draw()
- local e,a=os.pullEventRaw()
- if e=="terminate" or (e=="key" and a==keys.q) then break
- elseif e=="timer" and a==timer then safePoll(); timer=os.startTimer(0.5)
- elseif e=="key" then
-  notice=""
-  if a==keys.tab then page=page%#pages+1; sel=1
-  elseif a==keys.up then sel=(sel-2)%#rows()+1
-  elseif a==keys.down then sel=sel%#rows()+1
-  elseif a==keys.enter then activate(); safePoll(); os.cancelTimer(timer); timer=os.startTimer(0.5)
-  elseif a==keys.left then adjust(-1)
-  elseif a==keys.right then adjust(1)
-  elseif a==keys.x then cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation and ties stopped" end
+local function controller()
+ while true do safePoll(); sleep(0.5) end
+end
+local function ui()
+ while true do
+  draw()
+  local timer=os.startTimer(0.25)
+  local e,a,b,c=os.pullEventRaw()
+  os.cancelTimer(timer)
+  if e=="terminate" or (e=="key" and a==keys.q) then return
+  elseif e=="mouse_click" and a==1 then
+   notice=""
+   for _,hit in ipairs(hits) do if b>=hit.x and b<hit.x+hit.w and c>=hit.y and c<hit.y+hit.h then hit.fn(); break end end
+  elseif e=="key" then
+   notice=""
+   if a==keys.tab then page=page%#pages+1; sel=1
+   elseif a==keys.up then sel=(sel-2)%#rows()+1
+   elseif a==keys.down then sel=sel%#rows()+1
+   elseif a==keys.enter then activate()
+   elseif a==keys.left then adjust(-1)
+   elseif a==keys.right then adjust(1)
+   elseif a==keys.x then cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation and ties stopped" end
+  end
  end
 end
-cfg.auto=false; save(); gen={false,false}; tie=0; apply(); term.clear(); term.setCursorPos(1,1)
+local ok,err=pcall(parallel.waitForAny,controller,ui)
+cfg.auto=false; save(); gen={false,false}; tie=0; apply(); term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1)
+if not ok then printError(err) end
