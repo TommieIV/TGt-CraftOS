@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.3
+-- TGt CraftOS Pocket v0.4
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -22,97 +22,107 @@ local function send(action)
  rednet.send(n.sender,{v=1,kind="command",node=n.data.node,action=action,request=request},protocol)
  pending={id=request,time=now(),sender=n.sender}; notice="Sent: "..action
 end
+local hits={}
+local picker=false
+local nodeOffset=0
+local function choose(i) index=i; page=1; selected=1; stockOffset=0; picker=false end
 local function draw()
  local w,h=term.getSize()
+ hits={}
  term.setBackgroundColor(colors.black); term.clear()
- local function line(y,s,col)
-  if y>h then return end
-  term.setCursorPos(1,y); term.setTextColor(col or colors.white); term.write(tostring(s):sub(1,w))
+ local function put(x,y,width,str,fg,bg)
+  if y<1 or y>h or width<1 then return end
+  term.setCursorPos(x,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.gray)
+  term.write((tostring(str)..string.rep(" ",width)):sub(1,width))
  end
- local node=current(); local power=node and node.data.device=="power"
- line(1,"TGt Pocket | "..page..(power and "/2" or "/5"),colors.red)
- local n=current()
- if n then
-  local d=n.data; local online=now()-n.seen<=5
-  line(2,d.node.." "..(online and "ONLINE" or "OFFLINE"),online and colors.lime or colors.red)
-  if power then
-   local function on(v) return v and "ON" or "OFF" end
-   local function rate(i) return d.flow and d.flow[i] and tostring(d.flow[i].rate) or "?" end
-   if page==1 then
-    line(3,"Mode: "..d.mode)
-    for i=1,2 do local b=d.banks and d.banks[i]; local y=4+(i-1)*4
-     line(y,i==1 and "TOP BANK" or "BOTTOM BANK",colors.cyan)
-     if b then line(y+1,string.format(b.pct<1 and "%.6f%%" or "%.2f%%",b.pct)); line(y+2,tostring(b.energy).." FE") end
-     line(y+3,"Gen "..on(d.gen[i]).." | "..rate(i==1 and 4 or 3).." FE/t")
-    end
-    line(12,"Lights: "..on(d.lights))
-   else
-    line(3,"DISTRIBUTION",colors.cyan)
-    line(4,"Top main: "..on(d.main0))
-    line(5,"Bottom main: "..on(d.main1))
-    line(6,"Top load: "..rate(4))
-    line(7,"Bottom load: "..rate(3))
-    line(8,"Transfer: "..(d.tie==0 and "Isolated" or d.tie==1 and "Bottom > Top" or "Top > Bottom"))
-    line(9,"B>T: "..rate(1).." FE/t")
-    line(10,"T>B: "..rate(2).." FE/t")
-    line(11,"Fault: "..tostring(d.fault or "none"))
-   end
-  elseif page==1 then
-   line(3,d.mode.." "..d.phase); line(4,"Tree: "..tostring(d.tree))
-   line(5,"Cycles: "..d.cycles)
-   line(12,"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural"))
-   line(6,"Saw: "..tostring(d.rpm[1]))
-   line(7,"Plant: "..tostring(d.rpm[2]))
-   line(8,"Bone: "..tostring(d.rpm[3]))
-   line(9,d.remaining and string.format("Time: %.1fs",d.remaining) or "No timer")
-   line(10,"Fault: "..tostring(d.fault or "none"))
-   line(11,"Version: "..d.version)
-  elseif page==2 then
-   local count=math.max(1,h-5); local offset=math.max(0,selected-count)
-   for i=1,count do local a=actions[i+offset]; if a then line(i+2,(selected==i+offset and "> " or "  ")..(a[2]=="growth_toggle" and (d.growth=="bone" and "Use natural" or "Use bone meal") or a[1]),a[2]=="stop" and colors.red or colors.white) end end
-  elseif page==3 then
-   local c=d.calibration
-   line(3,"Saw: "..c.extendRPM.."/"..c.retractRPM)
-   line(4,"Ext/Cut/Ret: "..c.extendTime.."/"..c.cutTime.."/"..c.retractTime)
-   line(5,"Plant: "..c.plantRPM.." "..c.plantTime.."s")
-   line(6,"Bone: "..c.boneRPM.." "..c.boneTest.."s")
-   line(7,"Pause: "..c.bonePause.."s")
-   line(8,"Timeout: "..c.boneTimeout.."s")
-   line(9,"Locks: "..c.sawLocked.."/"..c.plantLocked.."/"..c.boneLocked)
-  elseif page==4 then
-   local s=d.supplies
-   local c=d.calibration or {}
-   line(3,"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural"))
-   line(4,"G: Switch (idle only)")
-   if not s or not s.ready then line(5,"Inventory unavailable",colors.yellow)
-   else
-    line(5,"Saplings: "..s.sap,(c.sapLow and s.sap<c.sapLow) and colors.yellow or colors.white)
-    line(6," Hopper: "..s.sapH.." Dep: "..s.sapD)
-    line(7,"Bone meal: "..s.bone,(c.boneLow and s.bone<c.boneLow) and colors.yellow or colors.white)
-    line(8," Hopper: "..s.boneH.." Dep: "..s.boneD)
-    line(9,"Slots: "..s.used.."/"..s.slots,s.used>=s.slots and colors.red or colors.white)
-    line(10,"Output items: "..s.items)
-    line(11,"Recycled: "..tostring(c.recycled or "?"))
-    if s.recycleError then line(12,"Recycle error",colors.red) end
-   end
-  else
-   local s=d.supplies
-   line(3,"OUTPUT STOCK | Up/Down")
-   if not s or not s.ready then line(4,"Inventory unavailable",colors.yellow)
-   else
-    local items={}
-    for id,count in pairs(s.contents or {}) do items[#items+1]={id=id,count=count} end
-    table.sort(items,function(a,b) return a.id<b.id end)
-    local count=math.max(1,h-6)
-    stockOffset=math.max(0,math.min(stockOffset,#items-count))
-    if #items==0 then line(4,"Empty") end
-    for i=1,count do local item=items[i+stockOffset]; if item then line(i+3,item.count.." "..item.id:gsub("^minecraft:","")) end end
+ local function button(x,y,width,label,fn,bg)
+  put(x,y,width,label,colors.white,bg)
+  hits[#hits+1]={x=x,y=y,w=width,fn=fn}
+ end
+ local function card(y,title,lines,bg)
+  bg=bg or colors.gray
+  put(1,y,w," "..title,colors.lightGray,bg)
+  for i,v in ipairs(lines) do put(1,y+i,w," "..v,colors.white,bg) end
+ end
+ local function on(v) return v and "ON" or "OFF" end
+ local function bar(y,pct)
+  local width=w-2; local n=math.max(0,math.min(width,math.floor(width*pct/100+0.5)))
+  put(1,y,w,"",colors.white,colors.gray); put(2,y,width,"",colors.white,colors.lightGray)
+  if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
+ end
+ local n=current(); local d=n and n.data; local power=d and d.device=="power"
+ put(1,1,w," TGt | POCKET v0.4",colors.white,colors.red)
+ button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
+ if picker or not n then
+  local count=math.max(1,h-6)
+  nodeOffset=math.max(0,math.min(nodeOffset,#ids-count))
+  for i=1,count do local j=i+nodeOffset; local node=nodes[ids[j]]
+   if node then local online=now()-node.seen<=5
+    button(1,i+3,w," "..node.data.node.." "..(online and "ON" or "OFF"),function() choose(j) end,online and colors.green or colors.gray)
    end
   end
- else line(3,"No machines found") end
- line(h-2,notice,colors.yellow)
- line(h-1,power and "Tab page | N next node" or "Tab page | G growth | N next")
- line(h,power and "Read only | Q exit" or "X STOP | Enter run | Q exit")
+  if #ids==0 then card(4,"DISCOVERY",{"Searching for machines..."}) end
+  put(1,h-1,w,"Click node | Up/Down",colors.lightGray,colors.black)
+ else
+  local online=now()-n.seen<=5
+  put(1,3,w," "..d.node.." "..(online and "ONLINE" or "OFFLINE"),colors.white,online and colors.green or colors.red)
+  local tabs=power and {"HOME","GRID"} or {"HOME","CTRL","CAL","SUP","STK"}
+  for i,label in ipairs(tabs) do local x=math.floor((i-1)*w/#tabs)+1; local width=math.floor(i*w/#tabs)-x+1; local j=i
+   button(x,4,width,label,function() page=j end,page==i and colors.blue or colors.gray)
+  end
+  if power then
+   local function rate(i) return d.flow and d.flow[i] and tostring(d.flow[i].rate) or "?" end
+   if page==1 then
+    for i=1,2 do local b=d.banks and d.banks[i]; local y=6+(i-1)*5
+     card(y,i==1 and "TOP BANK" or "BOTTOM BANK",{b and string.format(b.pct<1 and "%.6f%%" or "%.2f%%",b.pct) or "No data","",b and tostring(b.energy).." FE" or "--","Gen "..on(d.gen[i]).." | "..rate(i==1 and 4 or 3).." FE/t"})
+     if b then bar(y+2,b.pct) end
+    end
+    put(1,16,w," "..d.mode.." | Lights "..on(d.lights),colors.white,colors.gray)
+   else
+    card(6,"MAIN DISTRIBUTION",{"Top "..on(d.main0).." | "..rate(4).." FE/t","Bottom "..on(d.main1).." | "..rate(3).." FE/t"})
+    card(10,"TRANSFER",{d.tie==0 and "ISOLATED" or d.tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM","B>T "..rate(1).." FE/t","T>B "..rate(2).." FE/t"})
+    card(15,"FAULT",{tostring(d.fault or "None")},d.fault and colors.red or colors.gray)
+   end
+  elseif page==1 then
+   card(6,d.mode or "STATUS",{d.phase or "--","Tree: "..(d.tree and "Detected" or "Not detected"),"Cycles: "..tostring(d.cycles),"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural")},d.fault and colors.red or colors.gray)
+   local rpm=d.rpm or {}
+   card(12,"MOTORS",{"Saw "..tostring(rpm[1]).." | Plant "..tostring(rpm[2]),"Bone "..tostring(rpm[3]),d.remaining and string.format("Time: %.1fs",d.remaining) or "No timer"})
+   local half=math.floor(w/2)
+   button(1,16,half," START AUTO",function() send("start") end,colors.green)
+   button(half+1,16,w-half," STOP ALL",function() send("stop") end,colors.red)
+  elseif page==2 then
+   local count=math.max(1,h-8); local offset=math.max(0,selected-count)
+   for i=1,count do local j=i+offset; local a=actions[j]; if a then
+    local label=a[2]=="growth_toggle" and (d.growth=="bone" and "Use natural" or "Use bone meal") or a[1]
+    button(1,i+5,w,(selected==j and "> " or "  ")..label,function() selected=j; send(a[2]) end,a[2]=="stop" and colors.red or selected==j and colors.blue or colors.gray)
+   end end
+  elseif page==3 then
+   local c=d.calibration or {}
+   card(6,"SAW",{"RPM "..tostring(c.extendRPM).."/"..tostring(c.retractRPM),"Ext/Cut/Ret "..tostring(c.extendTime).."/"..tostring(c.cutTime).."/"..tostring(c.retractTime)})
+   card(10,"PLANT / BONE",{"Plant "..tostring(c.plantRPM).." "..tostring(c.plantTime).."s","Bone "..tostring(c.boneRPM).." "..tostring(c.boneTest).."s","Pause "..tostring(c.bonePause).."s","Timeout "..tostring(c.boneTimeout).."s","Locks "..tostring(c.sawLocked).."/"..tostring(c.plantLocked).."/"..tostring(c.boneLocked)})
+  elseif page==4 then
+   local s=d.supplies; local c=d.calibration or {}
+   if s and s.ready then
+    card(6,"SAPLINGS",{tostring(s.sap).." total","H:"..s.sapH.." D:"..s.sapD},c.sapLow and s.sap<c.sapLow and colors.orange or colors.gray)
+    card(9,"BONE MEAL",{tostring(s.bone).." total","H:"..s.boneH.." D:"..s.boneD},c.boneLow and s.bone<c.boneLow and colors.orange or colors.gray)
+    card(12,"OUTPUT",{s.used.."/"..s.slots.." slots | "..s.items.." items","Recycled: "..tostring(c.recycled or "?"),s.recycleError and "Recycle error" or ""},s.used>=s.slots and colors.red or colors.gray)
+   else card(6,"SUPPLIES",{"Inventory unavailable"}) end
+   button(1,16,w," Growth: "..(d.growth=="bone" and "BONE" or "NATURAL"),function() send("growth_toggle") end,colors.blue)
+  else
+   local s=d.supplies; local items={}
+   if s and s.ready then for id,count in pairs(s.contents or {}) do items[#items+1]={id=id,count=count} end end
+   table.sort(items,function(a,b) return a.id<b.id end)
+   local count=math.max(1,h-9); stockOffset=math.max(0,math.min(stockOffset,#items-count))
+   put(1,6,w," OUTPUT STOCK",colors.lightGray,colors.gray)
+   for i=1,count do local item=items[i+stockOffset]; if item then put(1,i+6,w," "..item.count.." "..item.id:gsub("^minecraft:",""),colors.white,i%2==0 and colors.gray or colors.black) end end
+   if #items==0 then put(1,7,w,s and s.ready and " Empty" or " Inventory unavailable",colors.white,colors.gray) end
+   button(1,h-3,math.floor(w/2)," ^ UP",function() stockOffset=math.max(0,stockOffset-1) end)
+   button(math.floor(w/2)+1,h-3,w-math.floor(w/2)," v DOWN",function() stockOffset=stockOffset+1 end)
+  end
+  put(1,h-1,w,power and "Read only | N next" or "X STOP | N next | Tab",colors.lightGray,colors.black)
+ end
+ put(1,h-2,w,notice,colors.yellow,colors.black)
+ put(1,h,w,"Click cards | Q exit",colors.lightGray,colors.black)
 end
 rednet.broadcast({v=1,kind="discover"},protocol)
 local timer=os.startTimer(1)
@@ -129,15 +139,20 @@ while true do
   elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
    pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
   end
+ elseif e=="mouse_click" and a==1 then
+  for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"
   if a==keys.q then break
+  elseif a==keys.m then picker=not picker
+  elseif picker and a==keys.up then nodeOffset=math.max(0,nodeOffset-1)
+  elseif picker and a==keys.down then nodeOffset=nodeOffset+1
   elseif a==keys.x and not power then send("stop")
   elseif a==keys.g and not power then send("growth_toggle")
   elseif a==keys.tab then page=page%(power and 2 or 5)+1
   elseif page==5 and a==keys.up then stockOffset=math.max(0,stockOffset-1)
   elseif page==5 and a==keys.down then stockOffset=stockOffset+1
-  elseif a==keys.n and #ids>0 then index=index%#ids+1; stockOffset=0; page=1; selected=1
+  elseif a==keys.n and #ids>0 then choose(index%#ids+1)
   elseif page==2 and not power then
    if a==keys.up then selected=(selected-2)%#actions+1
    elseif a==keys.down then selected=selected%#actions+1
