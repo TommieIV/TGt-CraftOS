@@ -93,11 +93,11 @@ local function draw()
   if data[2] then total=string.format("%.2f / %.2f MFE  %.1f%%",(data[1].energy+data[2].energy)/1e6,(data[1].capacity+data[2].capacity)/1e6,(data[1].energy+data[2].energy)/(data[1].capacity+data[2].capacity)*100) end
   card(1,4,w,2,"TOTAL STORED ENERGY",{total})
   for i=1,2 do local x=i==1 and 1 or right; local width=i==1 and a or b; local d=data[i]
-   card(x,7,width,6,i==1 and "TOP BANK" or "BOTTOM BANK",{d and string.format("%.2f%%  %.2f MFE",d.pct,d.energy/1e6) or "No data","", "Gen: "..on(gen[i]),"Load: "..rate(i==1 and 4 or 3).." FE/t","Main: "..on(i==1 and cfg.main0 or i==2 and cfg.main1)})
-   if d then bar(x+1,9,width-2,d.pct) end
+   card(x,6,width,6,i==1 and "TOP BANK" or "BOTTOM BANK",{d and string.format("%.2f%%  %.2f MFE",d.pct,d.energy/1e6) or "No data","", "Gen: "..on(gen[i]),"Load: "..rate(i==1 and 4 or 3).." FE/t","Main: "..on(i==1 and cfg.main0 or i==2 and cfg.main1)})
+   if d then bar(x+1,8,width-2,d.pct) end
   end
-  card(1,14,w,2,"TRANSFER",{tie==0 and "ISOLATED" or (tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM")})
-  button(1,16,a," LIGHTS "..on(cfg.lights),act(1),cfg.lights and colors.green or colors.gray)
+  card(1,13,w,2,"TRANSFER",{tie==0 and "ISOLATED" or (tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM")})
+  button(1,15,a," LIGHTS "..on(cfg.lights),act(1),cfg.lights and colors.green or colors.gray)
  elseif page==2 then
   card(1,4,w,2,"GENERATION MODE",{cfg.auto and "AUTO - click for manual" or "MANUAL - click for auto"},act(1),colors.blue)
   for i=1,2 do local x=i==1 and 1 or right; local width=i==1 and a or b; local k=i-1
@@ -119,7 +119,7 @@ local function draw()
    button(w-2,y,3," + ",function() sel=j; adjust(1) end)
   end
  end
- if page~=5 then button(right,16,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation stopped" end,colors.red) end
+ if page~=5 then button(right,15,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation stopped" end,colors.red) end
  put(1,h-2,w,fault and ("FAULT: "..fault) or notice,fault and colors.red or colors.yellow,colors.black)
  put(1,h-1,w,"Click cards | Tab pages | X stop",colors.lightGray,colors.black)
  put(1,h,w,"Q exit | Settings: +/-",colors.lightGray,colors.black)
