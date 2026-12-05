@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.2
+-- TGt CraftOS POWER-001 v0.2.1
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -6,7 +6,7 @@ local function save() local f=fs.open(path,"w"); f.write(textutils.serialize(cfg
 local gen={false,false}
 local tie=0
 local banks,relays={},{}
-for i=0,1 do banks[i+1]=assert(peripheral.wrap("modular_accumulator_"..i),"Missing bank "..i) end
+for i=0,1 do banks[i+1]=assert(peripheral.wrap("modular_accumulator_"..(1-i)),"Missing bank "..i) end
 for i=0,3 do relays[i+1]=assert(peripheral.wrap("redstone_relay_"..i),"Missing relay "..i) end
 local function apply()
  local mask=0
@@ -84,7 +84,7 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.2  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.2.1  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
