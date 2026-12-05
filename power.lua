@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.3
+-- TGt CraftOS POWER-001 v0.3.1
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -50,11 +50,15 @@ end
 local function adjust(delta)
  if page~=5 then return end
  local k=({"low0","high0","low1","high1"})[sel]
- local v=math.max(0,math.min(100,cfg[k]+delta))
+ local v=math.max(0,math.min(100,math.floor((cfg[k]+delta*(cfg[k]<=1 and 0.01 or 1))*1000000+0.5)/1000000))
  local other=cfg[(sel%2==1 and "high" or "low")..(sel<=2 and 0 or 1)]
  if (sel%2==1 and v<other) or (sel%2==0 and v>other) then cfg[k]=v; save() end
 end
 local function percent(v) if v>0 and v<0.000001 then return "<0.000001%" end; return string.format(v<1 and "%.6f%%" or "%.2f%%",v) end
+local editing=nil
+local buffer=""
+local function beginEdit(i) sel=i; editing=({"low0","high0","low1","high1"})[i]; buffer="" end
+local function commitEdit() local v=tonumber(buffer); local other=cfg[(sel%2==1 and "high" or "low")..(sel<=2 and 0 or 1)]; if not v or v<0 or v>100 or not ((sel%2==1 and v<other) or (sel%2==0 and v>other)) then notice="Invalid threshold or range"; return end; cfg[editing]=v; save(); editing=nil; notice="Threshold saved" end
 local hits={}
 local function draw()
  local w,h=term.getSize()
@@ -85,9 +89,9 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.3  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.3.1  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
- for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() page=p; sel=1 end,page==i and colors.blue or colors.gray) end
+ for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() editing=nil; page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
  if page==1 then
   local total="Waiting for telemetry"
@@ -115,15 +119,15 @@ local function draw()
   put(1,12,w,"Manual transfer only - interlocked",colors.yellow,colors.black)
  else
   for i,v in ipairs(rows()) do local y=1+i*3; local j=i
-   card(1,y,w-8,2,v,{sel==i and "Selected" or "Click +/- to adjust"},function() sel=j end)
-   button(w-6,y,3," - ",function() sel=j; adjust(-1) end)
-   button(w-2,y,3," + ",function() sel=j; adjust(1) end)
+   card(1,y,w-8,2,v,{editing and sel==i and ("Enter %: "..buffer.."_") or "Click to type percentage"},function() beginEdit(j) end)
+   button(w-6,y,3," - ",function() editing=nil; sel=j; adjust(-1) end)
+   button(w-2,y,3," + ",function() editing=nil; sel=j; adjust(1) end)
   end
  end
  if page~=5 then button(right,15,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation stopped" end,colors.red) end
  put(1,h-2,w,fault and ("FAULT: "..fault) or notice,fault and colors.red or colors.yellow,colors.black)
  put(1,h-1,w,"Click cards | Tab pages | X stop",colors.lightGray,colors.black)
- put(1,h,w,"Q exit | Settings: +/-",colors.lightGray,colors.black)
+ put(1,h,w,editing and "Enter save | C cancel | Backspace" or "Q exit | Settings: click to type",colors.lightGray,colors.black)
 end
 apply(); safePoll()
 local function controller()
@@ -139,15 +143,26 @@ local function ui()
   elseif e=="mouse_click" and a==1 then
    notice=""
    for _,hit in ipairs(hits) do if b>=hit.x and b<hit.x+hit.w and c>=hit.y and c<hit.y+hit.h then hit.fn(); break end end
+  elseif e=="char" and editing then
+   if a:match("^[0-9.]$") and #buffer<12 then buffer=buffer..a end
+  elseif e=="paste" and editing then
+   if a:match("^[0-9.]+$") and #a<=12 then buffer=a end
   elseif e=="key" then
    notice=""
+   if editing and a==keys.enter then commitEdit()
+   elseif editing and a==keys.backspace then buffer=buffer:sub(1,-2)
+   elseif editing and a==keys.c then editing=nil
+   elseif editing and a~=keys.x and a~=keys.tab then
+   else
+   editing=nil
    if a==keys.tab then page=page%#pages+1; sel=1
    elseif a==keys.up then sel=(sel-2)%#rows()+1
    elseif a==keys.down then sel=sel%#rows()+1
-   elseif a==keys.enter then activate()
+   elseif a==keys.enter then if page==5 then beginEdit(sel) else activate() end
    elseif a==keys.left then adjust(-1)
    elseif a==keys.right then adjust(1)
    elseif a==keys.x then cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation and ties stopped" end
+   end
   end
  end
 end
@@ -159,7 +174,7 @@ local function network()
   local _,sender,m,proto=os.pullEventRaw("rednet_message")
   if proto==protocol and type(m)=="table" and m.v==1 then
    if m.kind=="discover" then
-    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.1",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
    end
   end
  end
