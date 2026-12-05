@@ -1,1 +1,1 @@
-{["tree"]={version="0.7.0",commit="f4a5d19d59e7e327eec50c34cb10707002e9b0bd",file="tree.lua"},["pocket"]={version="0.4.1",commit="c8741e3bc848c9bd7345a4c2d84ddcaa6a665a92",file="pocket.lua"},["power"]={version="0.3.3",commit="88eb0c2f0b99744c5c392f681d1b63f6352c1c59",file="power.lua"}}
+{["tree"]={version="0.7.0",commit="f4a5d19d59e7e327eec50c34cb10707002e9b0bd",file="tree.lua"},["pocket"]={version="0.4.2",commit="1223c413cf9601bad274351bb43cd31f8c4b2ec8",file="pocket.lua"},["power"]={version="0.3.4",commit="b4df6df1bbd67a9b9bc4a0859aad3d30b95a5503",file="power.lua"}}
