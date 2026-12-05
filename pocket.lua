@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.2
+-- TGt CraftOS Pocket v0.3
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -29,12 +29,35 @@ local function draw()
   if y>h then return end
   term.setCursorPos(1,y); term.setTextColor(col or colors.white); term.write(tostring(s):sub(1,w))
  end
- line(1,"TGt Pocket | "..page.."/5",colors.red)
+ local node=current(); local power=node and node.data.device=="power"
+ line(1,"TGt Pocket | "..page..(power and "/2" or "/5"),colors.red)
  local n=current()
  if n then
   local d=n.data; local online=now()-n.seen<=5
   line(2,d.node.." "..(online and "ONLINE" or "OFFLINE"),online and colors.lime or colors.red)
-  if page==1 then
+  if power then
+   local function on(v) return v and "ON" or "OFF" end
+   local function rate(i) return d.flow and d.flow[i] and tostring(d.flow[i].rate) or "?" end
+   if page==1 then
+    line(3,"Mode: "..d.mode)
+    for i=1,2 do local b=d.banks and d.banks[i]; local y=4+(i-1)*4
+     line(y,i==1 and "TOP BANK" or "BOTTOM BANK",colors.cyan)
+     if b then line(y+1,string.format(b.pct<1 and "%.6f%%" or "%.2f%%",b.pct)); line(y+2,tostring(b.energy).." FE") end
+     line(y+3,"Gen "..on(d.gen[i]).." | "..rate(i==1 and 4 or 3).." FE/t")
+    end
+    line(12,"Lights: "..on(d.lights))
+   else
+    line(3,"DISTRIBUTION",colors.cyan)
+    line(4,"Top main: "..on(d.main0))
+    line(5,"Bottom main: "..on(d.main1))
+    line(6,"Top load: "..rate(4))
+    line(7,"Bottom load: "..rate(3))
+    line(8,"Transfer: "..(d.tie==0 and "Isolated" or d.tie==1 and "Bottom > Top" or "Top > Bottom"))
+    line(9,"B>T: "..rate(1).." FE/t")
+    line(10,"T>B: "..rate(2).." FE/t")
+    line(11,"Fault: "..tostring(d.fault or "none"))
+   end
+  elseif page==1 then
    line(3,d.mode.." "..d.phase); line(4,"Tree: "..tostring(d.tree))
    line(5,"Cycles: "..d.cycles)
    line(12,"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural"))
@@ -88,8 +111,8 @@ local function draw()
   end
  else line(3,"No machines found") end
  line(h-2,notice,colors.yellow)
- line(h-1,"Tab page | G growth | N next")
- line(h,"X STOP | Enter run | Q exit")
+ line(h-1,power and "Tab page | N next node" or "Tab page | G growth | N next")
+ line(h,power and "Read only | Q exit" or "X STOP | Enter run | Q exit")
 end
 rednet.broadcast({v=1,kind="discover"},protocol)
 local timer=os.startTimer(1)
@@ -100,21 +123,22 @@ while true do
   rednet.broadcast({v=1,kind="discover"},protocol); timer=os.startTimer(1)
   if pending and now()-pending.time>5 then pending=nil; notice="No reply - check status" end
  elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.v==1 then
-  if b.kind=="status" and b.device=="tree" then
+  if b.kind=="status" and (b.device=="tree" or b.device=="power") then
    if not nodes[a] then ids[#ids+1]=a end
    nodes[a]={sender=a,data=b,seen=now()}
   elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
    pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
   end
  elseif e=="key" then
+  local n=current(); local power=n and n.data.device=="power"
   if a==keys.q then break
-  elseif a==keys.x then send("stop")
-  elseif a==keys.g then send("growth_toggle")
-  elseif a==keys.tab then page=page%5+1
+  elseif a==keys.x and not power then send("stop")
+  elseif a==keys.g and not power then send("growth_toggle")
+  elseif a==keys.tab then page=page%(power and 2 or 5)+1
   elseif page==5 and a==keys.up then stockOffset=math.max(0,stockOffset-1)
   elseif page==5 and a==keys.down then stockOffset=stockOffset+1
-  elseif a==keys.n and #ids>0 then index=index%#ids+1; stockOffset=0
-  elseif page==2 then
+  elseif a==keys.n and #ids>0 then index=index%#ids+1; stockOffset=0; page=1; selected=1
+  elseif page==2 and not power then
    if a==keys.up then selected=(selected-2)%#actions+1
    elseif a==keys.down then selected=selected%#actions+1
    elseif a==keys.enter then send(actions[selected][2]) end
