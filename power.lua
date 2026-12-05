@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.3.1
+-- TGt CraftOS POWER-001 v0.3.2
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -89,7 +89,7 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.3.1  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.3.2  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() editing=nil; page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
@@ -173,8 +173,12 @@ local function network()
  while true do
   local _,sender,m,proto=os.pullEventRaw("rednet_message")
   if proto==protocol and type(m)=="table" and m.v==1 then
-   if m.kind=="discover" then
-    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.1",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+   if m.kind=="command" and m.node=="POWER-001" then
+    local ok=m.action=="lights_on" or m.action=="lights_off"
+    if ok then cfg.lights=m.action=="lights_on"; apply(); save(); notice="Remote lights "..on(cfg.lights) end
+    rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=not ok and "Unsupported action" or nil,lights=cfg.lights},protocol)
+   elseif m.kind=="discover" then
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.2",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
    end
   end
  end
