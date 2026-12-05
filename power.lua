@@ -1,10 +1,11 @@
--- TGt CraftOS POWER-001 v0.3.2
-local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true}
+-- TGt CraftOS POWER-001 v0.3.3
+local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true,gen0=false,gen1=false,tie=0}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
 local function save() local f=fs.open(path,"w"); f.write(textutils.serialize(cfg)); f.close() end
-local gen={false,false}
-local tie=0
+local gen={cfg.gen0,cfg.gen1}
+local tie=(cfg.tie==1 or cfg.tie==2) and cfg.tie or 0
+local function saveState() cfg.gen0=gen[1]; cfg.gen1=gen[2]; cfg.tie=tie; save() end
 local banks,relays={},{}
 for i=0,1 do banks[i+1]=assert(peripheral.wrap("modular_accumulator_"..(1-i)),"Missing bank "..i) end
 for i=0,3 do relays[i+1]=assert(peripheral.wrap("redstone_relay_"..i),"Missing relay "..i) end
@@ -25,9 +26,10 @@ local function poll()
  data,flow=nextData,nextFlow
  if cfg.auto then for i=1,2 do local low=cfg["low"..(i-1)]; local high=cfg["high"..(i-1)]; if low>=high then gen[i]=false elseif data[i].pct<=low then gen[i]=true elseif data[i].pct>=high then gen[i]=false end end end
  for i=1,2 do if data[i].pct>=100 then gen[i]=false end end
+ if cfg.gen0~=gen[1] or cfg.gen1~=gen[2] or cfg.tie~=tie then saveState() end
  apply()
 end
-local function safePoll() local ok,e=pcall(poll); fault=not ok and tostring(e) or nil; if fault then gen={false,false}; tie=0; apply() end end
+local function safePoll() local ok,e=pcall(poll); fault=not ok and tostring(e) or nil; if fault then gen={false,false}; tie=0; apply(); saveState() end end
 local page,sel=1,1
 local pages={"Overview","Generators","Distribution","Transfers","Settings"}
 local function on(v) return v and "ON" or "OFF" end
@@ -45,7 +47,7 @@ local function activate()
  elseif page==3 then if sel==1 then cfg.main0=not cfg.main0 else cfg.main1=not cfg.main1 end
  elseif page==4 then if fault then return end; tie=0; apply(); sleep(0.1); tie=sel-1
  end
- save(); apply()
+ saveState(); apply()
 end
 local function adjust(delta)
  if page~=5 then return end
@@ -89,7 +91,7 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.3.2  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.3.3  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() editing=nil; page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
@@ -124,12 +126,12 @@ local function draw()
    button(w-2,y,3," + ",function() editing=nil; sel=j; adjust(1) end)
   end
  end
- if page~=5 then button(right,15,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation stopped" end,colors.red) end
+ if page~=5 then button(right,15,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; saveState(); apply(); notice="Generation stopped" end,colors.red) end
  put(1,h-2,w,fault and ("FAULT: "..fault) or notice,fault and colors.red or colors.yellow,colors.black)
  put(1,h-1,w,"Click cards | Tab pages | X stop",colors.lightGray,colors.black)
  put(1,h,w,editing and "Enter save | C cancel | Backspace" or "Q exit | Settings: click to type",colors.lightGray,colors.black)
 end
-apply(); safePoll()
+rs.setBundledOutput("right",0); safePoll()
 local function controller()
  while true do safePoll(); sleep(0.5) end
 end
@@ -161,7 +163,7 @@ local function ui()
    elseif a==keys.enter then if page==5 then beginEdit(sel) else activate() end
    elseif a==keys.left then adjust(-1)
    elseif a==keys.right then adjust(1)
-   elseif a==keys.x then cfg.auto=false; gen={false,false}; tie=0; save(); apply(); notice="Generation and ties stopped" end
+   elseif a==keys.x then cfg.auto=false; gen={false,false}; tie=0; saveState(); apply(); notice="Generation and ties stopped" end
    end
   end
  end
@@ -178,11 +180,12 @@ local function network()
     if ok then cfg.lights=m.action=="lights_on"; apply(); save(); notice="Remote lights "..on(cfg.lights) end
     rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=not ok and "Unsupported action" or nil,lights=cfg.lights},protocol)
    elseif m.kind=="discover" then
-    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.2",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.3",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
    end
   end
  end
 end
 local ok,err=pcall(parallel.waitForAny,controller,ui,network)
-cfg.auto=false; save(); gen={false,false}; tie=0; apply(); term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1)
+if ok then saveState() else cfg.auto=false; gen={false,false}; tie=0; saveState() end
+ gen={false,false}; tie=0; apply(); term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1)
 if not ok then printError(err) end
