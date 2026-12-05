@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.1
+-- TGt CraftOS Pocket v0.2
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -11,6 +11,7 @@ local notice="Discovering..."
 local pending
 local actions={{"START AUTO","start"},{"STOP ALL","stop"},{"Extend saw","extend"},{"Retract saw","retract"},{"Full cut cycle","cut"},{"Plant sapling","plant"},{"Bone pulse","bone"},{"Bone repeat","bone_repeat"},{"Toggle growth","growth_toggle"}}
 local selected=1
+local stockOffset=0
 local function now() return os.epoch("utc")/1000 end
 local function current() return nodes[ids[index]] end
 local function send(action)
@@ -28,14 +29,15 @@ local function draw()
   if y>h then return end
   term.setCursorPos(1,y); term.setTextColor(col or colors.white); term.write(tostring(s):sub(1,w))
  end
- line(1,"TGt Pocket | "..page.."/3",colors.red)
+ line(1,"TGt Pocket | "..page.."/5",colors.red)
  local n=current()
  if n then
   local d=n.data; local online=now()-n.seen<=5
   line(2,d.node.." "..(online and "ONLINE" or "OFFLINE"),online and colors.lime or colors.red)
   if page==1 then
    line(3,d.mode.." "..d.phase); line(4,"Tree: "..tostring(d.tree))
-   line(5,"Cycles: "..d.cycles.." "..d.growth)
+   line(5,"Cycles: "..d.cycles)
+   line(12,"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural"))
    line(6,"Saw: "..tostring(d.rpm[1]))
    line(7,"Plant: "..tostring(d.rpm[2]))
    line(8,"Bone: "..tostring(d.rpm[3]))
@@ -44,8 +46,8 @@ local function draw()
    line(11,"Version: "..d.version)
   elseif page==2 then
    local count=math.max(1,h-5); local offset=math.max(0,selected-count)
-   for i=1,count do local a=actions[i+offset]; if a then line(i+2,(selected==i+offset and "> " or "  ")..a[1],a[2]=="stop" and colors.red or colors.white) end end
-  else
+   for i=1,count do local a=actions[i+offset]; if a then line(i+2,(selected==i+offset and "> " or "  ")..(a[2]=="growth_toggle" and (d.growth=="bone" and "Use natural" or "Use bone meal") or a[1]),a[2]=="stop" and colors.red or colors.white) end end
+  elseif page==3 then
    local c=d.calibration
    line(3,"Saw: "..c.extendRPM.."/"..c.retractRPM)
    line(4,"Ext/Cut/Ret: "..c.extendTime.."/"..c.cutTime.."/"..c.retractTime)
@@ -54,10 +56,39 @@ local function draw()
    line(7,"Pause: "..c.bonePause.."s")
    line(8,"Timeout: "..c.boneTimeout.."s")
    line(9,"Locks: "..c.sawLocked.."/"..c.plantLocked.."/"..c.boneLocked)
+  elseif page==4 then
+   local s=d.supplies
+   local c=d.calibration or {}
+   line(3,"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural"))
+   line(4,"G: Switch (idle only)")
+   if not s or not s.ready then line(5,"Inventory unavailable",colors.yellow)
+   else
+    line(5,"Saplings: "..s.sap,(c.sapLow and s.sap<c.sapLow) and colors.yellow or colors.white)
+    line(6," Hopper: "..s.sapH.." Dep: "..s.sapD)
+    line(7,"Bone meal: "..s.bone,(c.boneLow and s.bone<c.boneLow) and colors.yellow or colors.white)
+    line(8," Hopper: "..s.boneH.." Dep: "..s.boneD)
+    line(9,"Slots: "..s.used.."/"..s.slots,s.used>=s.slots and colors.red or colors.white)
+    line(10,"Output items: "..s.items)
+    line(11,"Recycled: "..tostring(c.recycled or "?"))
+    if s.recycleError then line(12,"Recycle error",colors.red) end
+   end
+  else
+   local s=d.supplies
+   line(3,"OUTPUT STOCK | Up/Down")
+   if not s or not s.ready then line(4,"Inventory unavailable",colors.yellow)
+   else
+    local items={}
+    for id,count in pairs(s.contents or {}) do items[#items+1]={id=id,count=count} end
+    table.sort(items,function(a,b) return a.id<b.id end)
+    local count=math.max(1,h-6)
+    stockOffset=math.max(0,math.min(stockOffset,#items-count))
+    if #items==0 then line(4,"Empty") end
+    for i=1,count do local item=items[i+stockOffset]; if item then line(i+3,item.count.." "..item.id:gsub("^minecraft:","")) end end
+   end
   end
  else line(3,"No machines found") end
  line(h-2,notice,colors.yellow)
- line(h-1,"Tab page | N next node")
+ line(h-1,"Tab page | G growth | N next")
  line(h,"X STOP | Enter run | Q exit")
 end
 rednet.broadcast({v=1,kind="discover"},protocol)
@@ -78,8 +109,11 @@ while true do
  elseif e=="key" then
   if a==keys.q then break
   elseif a==keys.x then send("stop")
-  elseif a==keys.tab then page=page%3+1
-  elseif a==keys.n and #ids>0 then index=index%#ids+1
+  elseif a==keys.g then send("growth_toggle")
+  elseif a==keys.tab then page=page%5+1
+  elseif page==5 and a==keys.up then stockOffset=math.max(0,stockOffset-1)
+  elseif page==5 and a==keys.down then stockOffset=stockOffset+1
+  elseif a==keys.n and #ids>0 then index=index%#ids+1; stockOffset=0
   elseif page==2 then
    if a==keys.up then selected=(selected-2)%#actions+1
    elseif a==keys.down then selected=selected%#actions+1
