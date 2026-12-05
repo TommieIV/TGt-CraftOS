@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.2.1
+-- TGt CraftOS POWER-001 v0.3
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -54,6 +54,7 @@ local function adjust(delta)
  local other=cfg[(sel%2==1 and "high" or "low")..(sel<=2 and 0 or 1)]
  if (sel%2==1 and v<other) or (sel%2==0 and v>other) then cfg[k]=v; save() end
 end
+local function percent(v) if v>0 and v<0.000001 then return "<0.000001%" end; return string.format(v<1 and "%.6f%%" or "%.2f%%",v) end
 local hits={}
 local function draw()
  local w,h=term.getSize()
@@ -84,16 +85,16 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.2.1  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.3  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
  if page==1 then
   local total="Waiting for telemetry"
-  if data[2] then total=string.format("%.2f / %.2f MFE  %.1f%%",(data[1].energy+data[2].energy)/1e6,(data[1].capacity+data[2].capacity)/1e6,(data[1].energy+data[2].energy)/(data[1].capacity+data[2].capacity)*100) end
+  if data[2] then total=string.format("%.2f / %.2f MFE  ",(data[1].energy+data[2].energy)/1e6,(data[1].capacity+data[2].capacity)/1e6)..percent((data[1].energy+data[2].energy)/(data[1].capacity+data[2].capacity)*100) end
   card(1,4,w,2,"TOTAL STORED ENERGY",{total})
   for i=1,2 do local x=i==1 and 1 or right; local width=i==1 and a or b; local d=data[i]
-   card(x,6,width,6,i==1 and "TOP BANK" or "BOTTOM BANK",{d and string.format("%.2f%%  %.2f MFE",d.pct,d.energy/1e6) or "No data","", "Gen: "..on(gen[i]),"Load: "..rate(i==1 and 4 or 3).." FE/t","Main: "..on(i==1 and cfg.main0 or i==2 and cfg.main1)})
+   card(x,6,width,6,i==1 and "TOP BANK" or "BOTTOM BANK",{d and percent(d.pct).." "..(d.pct<1 and tostring(d.energy).." FE" or string.format("%.2f MFE",d.energy/1e6)) or "No data","", "Gen: "..on(gen[i]),"Load: "..rate(i==1 and 4 or 3).." FE/t","Main: "..on(i==1 and cfg.main0 or i==2 and cfg.main1)})
    if d then bar(x+1,8,width-2,d.pct) end
   end
   card(1,13,w,2,"TRANSFER",{tie==0 and "ISOLATED" or (tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM")})
@@ -150,6 +151,19 @@ local function ui()
   end
  end
 end
-local ok,err=pcall(parallel.waitForAny,controller,ui)
+local protocol="tgt.craftos.v1"
+local function network()
+ if peripheral.getType("top")~="modem" or not peripheral.call("top","isWireless") then notice="No wireless modem on top"; while true do sleep(5) end end
+ rednet.open("top")
+ while true do
+  local _,sender,m,proto=os.pullEventRaw("rednet_message")
+  if proto==protocol and type(m)=="table" and m.v==1 then
+   if m.kind=="discover" then
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+   end
+  end
+ end
+end
+local ok,err=pcall(parallel.waitForAny,controller,ui,network)
 cfg.auto=false; save(); gen={false,false}; tie=0; apply(); term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1)
 if not ok then printError(err) end
