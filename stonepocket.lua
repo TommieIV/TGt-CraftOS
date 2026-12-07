@@ -9,7 +9,7 @@ local i,page,sel=1,1,1
 local d,host,seen=nil,nil,0
 local notice="Searching..."
 local pending=nil
-local request=0
+local request=os.epoch("utc")
 local expected=nil
 local feedback=nil
 local confirm=nil
@@ -21,7 +21,7 @@ end
 local function rows()
  if not d then return {} end
  local c=d.cfg.chambers[i]
- if page==1 then return {{"Pulse LAVA","lava"},{"Pulse WATER","water"},{"Extend drill","extend"},{"Retract drill","retract"},{"Floor signal ON","gate_on"},{"Floor signal OFF","gate_off"}}
+ if page==1 then return {{"Pulse LAVA","lava"},{"Pulse WATER","water"},{"Extend drill","extend"},{"Retract drill","retract"},{"Close floor","gate_on"},{"Open floor","gate_off"}}
  elseif page==2 then local r={}; for _,k in ipairs({"rpm","extend","retract","offset","formation","drain","drop","pulse"}) do r[#r+1]={k..": "..tostring(c[k] or d.cfg[k]),"set",k} end; return r
  else return {{"Belt RPM: "..d.cfg.beltRPM,"set","beltRPM"},{"Belt ON","belt_on"},{"Belt OFF","belt_off"},{"FE engine ON","engine_on"},{"FE engine OFF","engine_off"},{"Lights ON","lights_on"},{"Lights OFF","lights_off"}} end
 end
@@ -37,11 +37,11 @@ end
 local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.clear()
  local function line(y,s,bg) term.setCursorPos(1,y); term.setBackgroundColor(bg or colors.black); term.setTextColor(colors.white); term.write((s..string.rep(" ",w)):sub(1,w)) end
- line(1,"STONE | CAL v0.1.4",colors.red)
+ line(1,"STONE | CAL v0.1.5",colors.red)
  line(2,"< Cylinder "..i.." >  "..(d and os.epoch("utc")-seen<=5000 and "ON" or "OFF"),colors.blue)
  line(3,({"TEST","TIMING","COLLECTION"})[page].." (Tab)",colors.gray)
  local r=rows(); for j,v in ipairs(r) do line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end
- if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..(d.beltRunning and "ON" or "OFF")) or ("Floor signal: "..(colors.test(d.left,gate[i]) and "ON" or "OFF"))) end
+ if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..(d.beltRunning and "ON" or "OFF")) or ("Floor: "..(colors.test(d.left,gate[i]) and "CLOSED" or "OPEN"))) end
  line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,editing and ((editing=="pulse" or editing=="beltRPM") and "Enter save / Esc cancel" or "Enter one / A save all") or "Arrows / Enter / Tab"); line(h,"X STOP ALL | Q exit",colors.red)
 end
 rednet.broadcast({kind="discover"},protocol)
@@ -68,7 +68,7 @@ while true do
   if a:match("^[0-9.%-]+$") and #a<=12 then buffer=a end
  elseif e=="key" and editing then
   if a==keys.delete then buffer=""
-  elseif a==keys.enter or (a==keys.a and editing~="pulse" and editing~="beltRPM") then local v=tonumber(buffer); if v then local field=editing; editing=nil; send("set",field,v,a==keys.a) else notice="Invalid number" end
+  elseif not b and (a==keys.enter or (a==keys.a and editing~="pulse" and editing~="beltRPM")) then local v=tonumber(buffer); if v then local field=editing; editing=nil; send("set",field,v,a==keys.a) else notice="Invalid number" end
   elseif a==keys.backspace then buffer=buffer:sub(1,-2)
   elseif a==keys.escape then editing=nil; notice="Cancelled"
   elseif a==keys.x then editing=nil; send("stop_all") end
@@ -80,7 +80,7 @@ while true do
   elseif a==keys.tab then page=page%3+1; sel=1; confirm=nil
   elseif a==keys.up then sel=math.max(1,sel-1); confirm=nil
   elseif a==keys.down then sel=math.min(math.max(1,#rows()),sel+1); confirm=nil
-  elseif a==keys.enter then activate(rows()[sel]) end
+  elseif a==keys.enter and not b then activate(rows()[sel]) end
  elseif e=="mouse_click" and a==1 then
   editing=nil
   if c==select(2,term.getSize()) then send("stop_all")
