@@ -1,0 +1,65 @@
+local protocol="tgt.stone.cal.v1"
+local lava={colors.white,colors.magenta,colors.yellow,colors.pink,colors.lightGray,colors.purple,colors.brown,colors.red}
+local water={colors.orange,colors.lightBlue,colors.lime,colors.gray,colors.cyan,colors.blue,colors.green,colors.black}
+local gate={colors.white,colors.orange,colors.magenta,colors.lightBlue,colors.yellow,colors.lime,colors.pink,colors.gray}
+local modem
+for _,n in ipairs(peripheral.getNames()) do if peripheral.getType(n)=="modem" and peripheral.call(n,"isWireless") then modem=n; break end end
+assert(modem,"Wireless modem required"); rednet.open(modem)
+local i,page,sel=1,1,1
+local d,host,seen=nil,nil,0
+local notice="Searching..."
+local pending=nil
+local confirm=nil
+local function send(a,field,value)
+ if not host or os.epoch("utc")-seen>5000 then notice="Offline"; return end
+ if pending or d.busy then notice="Busy"; return end
+ rednet.send(host,{kind="command",i=i,action=a,field=field,value=value},protocol); pending=os.epoch("utc"); notice="Sent "..a
+end
+local function rows()
+ if not d then return {} end
+ local c=d.cfg.chambers[i]
+ if page==1 then return {{"Pulse LAVA","lava"},{"Pulse WATER","water"},{"Extend drill","extend"},{"Retract drill","retract"},{"Floor signal ON","gate_on"},{"Floor signal OFF","gate_off"}}
+ elseif page==2 then local r={}; for _,k in ipairs({"rpm","extend","retract","offset","formation","drain","drop","pulse"}) do r[#r+1]={k..": "..tostring(c[k] or d.cfg[k]),"set",k} end; return r
+ else return {{"Belt RPM: "..d.cfg.beltRPM,"set","beltRPM"},{"Belt ON","belt_on"},{"Belt OFF","belt_off"},{"FE engine ON","engine_on"},{"FE engine OFF","engine_off"},{"Lights ON","lights_on"},{"Lights OFF","lights_off"}} end
+end
+local function activate(r)
+ if not r then return end
+ if r[2]=="set" then term.setCursorPos(1,select(2,term.getSize())); term.clearLine(); term.write("Value: "); local v=tonumber(read()); if v then send("set",r[3],v) end
+ elseif r[2]=="lava" or r[2]=="water" then
+  if confirm==r[2]..i then confirm=nil; send(r[2]) else confirm=r[2]..i; notice="Press again to pulse" end
+ else confirm=nil; send(r[2]) end
+end
+local function draw()
+ local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.clear()
+ local function line(y,s,bg) term.setCursorPos(1,y); term.setBackgroundColor(bg or colors.black); term.setTextColor(colors.white); term.write((s..string.rep(" ",w)):sub(1,w)) end
+ line(1,"STONE | CAL v0.1.0",colors.red)
+ line(2,"< Cylinder "..i.." >  "..(d and os.epoch("utc")-seen<=5000 and "ON" or "OFF"),colors.blue)
+ line(3,({"TEST","TIMING","COLLECTION"})[page].." (Tab)",colors.gray)
+ local r=rows(); for j,v in ipairs(r) do line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end
+ if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,"Floor signal: "..(colors.test(d.left,gate[i]) and "ON" or "OFF")) end
+ line(h-2,notice); line(h-1,"Arrows / Enter / Tab"); line(h,"Q exit | click rows")
+end
+rednet.broadcast({kind="discover"},protocol)
+local timer=os.startTimer(1)
+while true do
+ draw()
+ local e,a,b,c=os.pullEvent()
+ if e=="timer" and a==timer then rednet.broadcast({kind="discover"},protocol); timer=os.startTimer(1); if pending and os.epoch("utc")-pending>35000 then pending=nil; notice="No reply; verify state" end
+ elseif e=="rednet_message" and c==protocol and type(b)=="table" then
+  if b.kind=="status" and (not host or host==a) then host=a; d=b; seen=os.epoch("utc")
+  elseif b.kind=="ack" and a==host then pending=nil; notice=b.notice end
+ elseif e=="key" then
+  if a==keys.q then break
+  elseif a==keys.left then i=(i-2)%8+1; confirm=nil
+  elseif a==keys.right then i=i%8+1; confirm=nil
+  elseif a==keys.tab then page=page%3+1; sel=1; confirm=nil
+  elseif a==keys.up then sel=math.max(1,sel-1); confirm=nil
+  elseif a==keys.down then sel=math.min(math.max(1,#rows()),sel+1); confirm=nil
+  elseif a==keys.enter then activate(rows()[sel]) end
+ elseif e=="mouse_click" and a==1 then
+  if c==2 then i=(b<=select(1,term.getSize())/2 and (i-2)%8+1 or i%8+1); confirm=nil
+  elseif c==3 then page=page%3+1; sel=1; confirm=nil
+  elseif c>=5 and rows()[c-4] then sel=c-4; activate(rows()[sel]) end
+ end
+end
+term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1)
