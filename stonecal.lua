@@ -24,6 +24,13 @@ local emergency=false
 local busy=false
 local job=nil
 local notice="Verify buckets and floors before testing"
+local logs={}
+local function log(msg)
+ local line=textutils.formatTime(os.time(),true).." "..msg
+ logs[#logs+1]=line; if #logs>100 then table.remove(logs,1) end
+ pcall(function() local f=assert(fs.open("stone.log","a")); f.writeLine(tostring(os.epoch("utc")).." "..line); f.close() end)
+end
+log("Calibration started")
 local function status()
  local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
  return {kind="status",cfg=cfg,busy=busy,beltRunning=beltRunning,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
@@ -41,11 +48,13 @@ local function run(m)
   local l=limits[m.field]; local v=m.value
   assert(l and type(v)=="number" and v>=l[1] and v<=l[2] and v==v,"Invalid setting")
   if m.field=="beltRPM" and beltRunning then motors[9].setSpeed(v) end
-  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v else c[m.field]=v end
+  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v elseif m.all then for n=1,8 do cfg.chambers[n][m.field]=v end else c[m.field]=v end
   save()
   local f=assert(fs.open(path,"r")); local saved=textutils.unserialize(f.readAll()); f.close()
   local actual=setting(saved,i,m.field)
   assert(actual==v,"Saved value mismatch")
+  if m.all then for n=1,8 do assert(setting(saved,n,m.field)==v,"Mismatch chamber "..n) end end
+  log("READBACK "..m.field.."="..actual..(m.all and " ALL" or " C"..i))
   return actual
  elseif a=="lava" or a=="water" then
   local color=a=="lava" and lava[i] or water[i]
@@ -65,7 +74,7 @@ end
 local function worker()
  while true do
   if emergency then halt(); emergency=false; busy=false end
-  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt() end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,value=ok and e or nil},protocol) end
+  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt() end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
   sleep(0.05)
  end
 end
@@ -75,9 +84,10 @@ local function network()
   if type(m)=="table" then
    if m.kind=="discover" then rednet.send(sender,status(),protocol)
    elseif m.kind=="command" then
+    log("RX #"..tostring(m.request).." "..tostring(m.action).." "..tostring(m.field or "").." "..tostring(m.value or "")..(m.all and " ALL" or " C"..tostring(m.i)))
     if m.action=="stop_all" then emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
     elseif m.action=="belt_off" then motors[9].stop(); beltRunning=false; rednet.send(sender,{kind="ack",ok=true,notice="Belt stopped",request=m.request},protocol)
-    elseif busy then rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
+    elseif busy then log("REJECT busy"); rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
     else busy=true; job={sender=sender,m=m} end
    end
   end
@@ -85,7 +95,7 @@ local function network()
 end
 local function ui()
  while true do
-  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote only - no automatic cycles"); print(notice); print("Q / Ctrl-T: stop motors and exit")
+  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote only - no automatic cycles"); print(notice); print("Q / Ctrl-T: stop and exit"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
   local timer=os.startTimer(0.5)
   while true do local e,k=os.pullEventRaw(); if e=="terminate" or (e=="key" and k==keys.q) then return end; if e=="timer" and k==timer then break end end
  end
