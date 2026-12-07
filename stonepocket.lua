@@ -13,10 +13,10 @@ local request=0
 local expected=nil
 local feedback=nil
 local confirm=nil
-local function send(a,field,value)
+local function send(a,field,value,all)
  if not host or os.epoch("utc")-seen>5000 then notice="Offline"; return end
  if a~="stop_all" and a~="belt_off" and (pending or d.busy) then notice="Busy"; return end
- request=request+1; rednet.send(host,{kind="command",i=i,action=a,field=field,value=value,request=request},protocol); pending=os.epoch("utc"); expected=a=="set" and {field=field,value=value,i=i} or nil; feedback=nil; notice=expected and ("Saving "..tostring(value).."...") or ("Sent "..a)
+ request=request+1; rednet.send(host,{kind="command",i=i,action=a,field=field,value=value,all=all,request=request},protocol); pending=os.epoch("utc"); expected=a=="set" and {field=field,value=value,i=i,all=all} or nil; feedback=nil; notice=expected and ("Saving "..tostring(value).."...") or ("Sent "..a)
 end
 local function rows()
  if not d then return {} end
@@ -29,7 +29,7 @@ local editing=nil
 local buffer=""
 local function activate(r)
  if not r then return end
- if r[2]=="set" then editing=r[3]; buffer=tostring(d.cfg[r[3]] or d.cfg.chambers[i][r[3]]); notice="Edit value, Enter saves"
+ if r[2]=="set" then if pending or d.busy then notice="Wait for confirmation"; return end; editing=r[3]; buffer=tostring(d.cfg[r[3]] or d.cfg.chambers[i][r[3]]); notice="Edit value, Enter saves"
  elseif r[2]=="lava" or r[2]=="water" then
   if confirm==r[2]..i then confirm=nil; send(r[2]) else confirm=r[2]..i; notice="Press again to pulse" end
  else confirm=nil; send(r[2]) end
@@ -37,26 +37,26 @@ end
 local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.clear()
  local function line(y,s,bg) term.setCursorPos(1,y); term.setBackgroundColor(bg or colors.black); term.setTextColor(colors.white); term.write((s..string.rep(" ",w)):sub(1,w)) end
- line(1,"STONE | CAL v0.1.3",colors.red)
+ line(1,"STONE | CAL v0.1.4",colors.red)
  line(2,"< Cylinder "..i.." >  "..(d and os.epoch("utc")-seen<=5000 and "ON" or "OFF"),colors.blue)
  line(3,({"TEST","TIMING","COLLECTION"})[page].." (Tab)",colors.gray)
  local r=rows(); for j,v in ipairs(r) do line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end
  if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..(d.beltRunning and "ON" or "OFF")) or ("Floor signal: "..(colors.test(d.left,gate[i]) and "ON" or "OFF"))) end
- line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,"Arrows / Enter / Tab"); line(h,"X STOP ALL | Q exit",colors.red)
+ line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,editing and ((editing=="pulse" or editing=="beltRPM") and "Enter save / Esc cancel" or "Enter one / A save all") or "Arrows / Enter / Tab"); line(h,"X STOP ALL | Q exit",colors.red)
 end
 rednet.broadcast({kind="discover"},protocol)
 local timer=os.startTimer(1)
 while true do
  draw()
  local e,a,b,c=os.pullEvent()
- if e=="timer" and a==timer then rednet.broadcast({kind="discover"},protocol); timer=os.startTimer(1); if pending and os.epoch("utc")-pending>35000 then pending=nil; expected=nil; feedback=colors.red; notice="No reply; verify state" end
+ if e=="timer" and a==timer then rednet.broadcast({kind="discover"},protocol); timer=os.startTimer(1); if pending and os.epoch("utc")-pending>(expected and 5000 or 35000) then pending=nil; expected=nil; feedback=colors.red; notice="No reply; verify state" end
  elseif e=="rednet_message" and c==protocol and type(b)=="table" then
   if b.kind=="status" and (not host or host==a) then host=a; d=b; seen=os.epoch("utc")
   elseif b.kind=="ack" and a==host and b.request==request then pending=nil
    if expected then
-    if b.ok and b.field==expected.field and b.i==expected.i and b.value==expected.value then
-     if b.field=="pulse" or b.field=="beltRPM" then d.cfg[b.field]=b.value else d.cfg.chambers[b.i][b.field]=b.value end
-     notice="Verified: "..tostring(b.value); feedback=colors.green
+    if b.ok and b.field==expected.field and b.i==expected.i and b.value==expected.value and (not not b.all)==(not not expected.all) then
+     if b.field=="pulse" or b.field=="beltRPM" then d.cfg[b.field]=b.value elseif b.all then for n=1,8 do d.cfg.chambers[n][b.field]=b.value end else d.cfg.chambers[b.i][b.field]=b.value end
+     notice=(b.all and "All 8 saved: " or "Verified: ")..tostring(b.value); feedback=colors.green
     else notice=b.ok and "Value mismatch!" or tostring(b.notice); feedback=colors.red end
    else notice=b.notice; feedback=b.ok and colors.green or colors.red end
    expected=nil
@@ -68,7 +68,7 @@ while true do
   if a:match("^[0-9.%-]+$") and #a<=12 then buffer=a end
  elseif e=="key" and editing then
   if a==keys.delete then buffer=""
-  elseif a==keys.enter then local v=tonumber(buffer); if v then local field=editing; editing=nil; send("set",field,v) else notice="Invalid number" end
+  elseif a==keys.enter or (a==keys.a and editing~="pulse" and editing~="beltRPM") then local v=tonumber(buffer); if v then local field=editing; editing=nil; send("set",field,v,a==keys.a) else notice="Invalid number" end
   elseif a==keys.backspace then buffer=buffer:sub(1,-2)
   elseif a==keys.escape then editing=nil; notice="Cancelled"
   elseif a==keys.x then editing=nil; send("stop_all") end
