@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.3.4
+-- TGt CraftOS POWER-001 v0.3.5
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true,gen0=false,gen1=false,tie=0,dam=false}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -91,7 +91,7 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.3.4  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.3.5  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() editing=nil; page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
@@ -177,14 +177,28 @@ local function network()
   local _,sender,m,proto=os.pullEventRaw("rednet_message")
   if proto==protocol and type(m)=="table" and m.v==1 then
    if m.kind=="command" and m.node=="POWER-001" then
-    local ok=m.action=="lights_on" or m.action=="lights_off" or m.action=="dam_close" or m.action=="dam_open"
-    if ok then
-     if m.action=="dam_close" or m.action=="dam_open" then cfg.dam=m.action=="dam_close"; notice="Remote dam "..(cfg.dam and "CLOSED" or "OPEN") else cfg.lights=m.action=="lights_on"; notice="Remote lights "..on(cfg.lights) end
-     apply(); save()
-    end
-    rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=not ok and "Unsupported action" or nil,lights=cfg.lights,dam=cfg.dam},protocol)
+    local a=m.action
+    local ok,reason=true,nil
+    if a=="lights_on" or a=="lights_off" then cfg.lights=a=="lights_on"
+    elseif a=="dam_close" or a=="dam_open" then cfg.dam=a=="dam_close"
+    elseif a=="top_main_on" or a=="top_main_off" then cfg.main0=a=="top_main_on"
+    elseif a=="bottom_main_on" or a=="bottom_main_off" then cfg.main1=a=="bottom_main_on"
+    elseif a=="manual" then cfg.auto=false
+    elseif a=="auto" then cfg.auto=true
+    elseif a=="top_gen_on" or a=="top_gen_off" or a=="bottom_gen_on" or a=="bottom_gen_off" then
+     local i=a:sub(1,3)=="top" and 1 or 2
+     local enable=a:sub(-3)=="_on"
+     if cfg.auto then ok=false; reason="Select MANUAL first"
+     elseif enable and (fault or not data[i] or data[i].pct>=100) then ok=false; reason="Fault or bank full"
+     else gen[i]=enable end
+    elseif a=="tie_off" or a=="tie_bt" or a=="tie_tb" then
+     if fault and a~="tie_off" then ok=false; reason="Power fault"
+     else tie=0; apply(); sleep(0.1); if not fault then tie=a=="tie_bt" and 1 or a=="tie_tb" and 2 or 0 end end
+    else ok=false; reason="Unsupported action" end
+    if ok then apply(); saveState(); notice="Remote: "..a end
+    rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=reason,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,gen=gen,tie=tie,mode=cfg.auto and "AUTO" or "MANUAL"},protocol)
    elseif m.kind=="discover" then
-    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.4",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.5",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
    end
   end
  end
