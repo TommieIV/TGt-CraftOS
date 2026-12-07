@@ -1,0 +1,77 @@
+local protocol="tgt.stone.cal.v1"
+local lava={colors.white,colors.magenta,colors.yellow,colors.pink,colors.lightGray,colors.purple,colors.brown,colors.red}
+local water={colors.orange,colors.lightBlue,colors.lime,colors.gray,colors.cyan,colors.blue,colors.green,colors.black}
+local gate={colors.white,colors.orange,colors.magenta,colors.lightBlue,colors.yellow,colors.lime,colors.pink,colors.gray}
+local path="stone.cfg"
+local cfg={pulse=0.2,beltRPM=32,chambers={}}
+for i=1,8 do cfg.chambers[i]={rpm=16,extend=1,retract=1,offset=3,formation=3,drain=3,drop=1} end
+if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" and type(d.chambers)=="table" then cfg=d end end
+local function save() local f=assert(fs.open(path..".tmp","w")); f.write(textutils.serialize(cfg)); f.close(); if fs.exists(path) then fs.delete(path) end; fs.move(path..".tmp",path) end
+local motors={}
+for i=1,9 do motors[i]=assert(peripheral.wrap("electric_motor_"..(i+2)),"Missing motor "..(i+2)) end
+local function stop() for i=1,9 do pcall(motors[i].stop) end end
+stop()
+local function output(side,c,on)
+ local mask=rs.getBundledOutput(side)
+ rs.setBundledOutput(side,on and colors.combine(mask,c) or colors.subtract(mask,c))
+end
+rs.setBundledOutput("right",0)
+local modem
+for _,n in ipairs(peripheral.getNames()) do if peripheral.getType(n)=="modem" and peripheral.call(n,"isWireless") then modem=n; break end end
+assert(modem,"Wireless modem required"); rednet.open(modem)
+local busy=false
+local job=nil
+local notice="Verify buckets and floors before testing"
+local function status()
+ local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
+ return {kind="status",cfg=cfg,busy=busy,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
+end
+local function run(m)
+ local i=m.i
+ assert(type(i)=="number" and i%1==0 and i>=1 and i<=8,"Invalid cylinder")
+ local c=cfg.chambers[i]; local a=m.action
+ if a=="set" then
+  local limits={rpm={-256,256},extend={0.1,30},retract={0.1,30},offset={0,60},formation={0,60},drain={0,60},drop={0.1,30},pulse={0.1,2},beltRPM={-256,256}}
+  local l=limits[m.field]; local v=m.value
+  assert(l and type(v)=="number" and v>=l[1] and v<=l[2] and v==v,"Invalid setting")
+  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v else c[m.field]=v end; save()
+ elseif a=="lava" or a=="water" then
+  local color=a=="lava" and lava[i] or water[i]
+  output("right",color,true); sleep(cfg.pulse); output("right",color,false)
+ elseif a=="extend" or a=="retract" then
+  motors[i].setSpeed(a=="extend" and c.rpm or -c.rpm); sleep(a=="extend" and c.extend or c.retract); motors[i].stop()
+ elseif a=="gate_on" or a=="gate_off" then output("left",gate[i],a=="gate_on")
+ elseif a=="lights_on" or a=="lights_off" then output("left",colors.lightGray,a=="lights_on")
+ elseif a=="engine_on" or a=="engine_off" then output("left",colors.cyan,a=="engine_on")
+ elseif a=="belt_on" then motors[9].setSpeed(cfg.beltRPM)
+ elseif a=="belt_off" then motors[9].stop()
+ else error("Unknown action") end
+end
+local function worker()
+ while true do
+  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok then stop(); rs.setBundledOutput("right",0) end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice},protocol) end
+  sleep(0.05)
+ end
+end
+local function network()
+ while true do
+  local sender,m=rednet.receive(protocol)
+  if type(m)=="table" then
+   if m.kind=="discover" then rednet.send(sender,status(),protocol)
+   elseif m.kind=="command" then
+    if busy then rednet.send(sender,{kind="ack",ok=false,notice="Busy"},protocol)
+    else busy=true; job={sender=sender,m=m} end
+   end
+  end
+ end
+end
+local function ui()
+ while true do
+  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote only - no automatic cycles"); print(notice); print("Q / Ctrl-T: stop motors and exit")
+  local timer=os.startTimer(0.5)
+  while true do local e,k=os.pullEventRaw(); if e=="terminate" or (e=="key" and k==keys.q) then return end; if e=="timer" and k==timer then break end end
+ end
+end
+local ok,e=pcall(parallel.waitForAny,worker,network,ui)
+stop(); rs.setBundledOutput("right",0); output("left",colors.cyan,false)
+if not ok then printError(e) end
