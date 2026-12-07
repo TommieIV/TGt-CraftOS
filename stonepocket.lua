@@ -9,11 +9,12 @@ local i,page,sel=1,1,1
 local d,host,seen=nil,nil,0
 local notice="Searching..."
 local pending=nil
+local request=0
 local confirm=nil
 local function send(a,field,value)
  if not host or os.epoch("utc")-seen>5000 then notice="Offline"; return end
- if pending or d.busy then notice="Busy"; return end
- rednet.send(host,{kind="command",i=i,action=a,field=field,value=value},protocol); pending=os.epoch("utc"); notice="Sent "..a
+ if a~="stop_all" and a~="belt_off" and (pending or d.busy) then notice="Busy"; return end
+ request=request+1; rednet.send(host,{kind="command",i=i,action=a,field=field,value=value,request=request},protocol); pending=os.epoch("utc"); notice="Sent "..a
 end
 local function rows()
  if not d then return {} end
@@ -32,12 +33,12 @@ end
 local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.clear()
  local function line(y,s,bg) term.setCursorPos(1,y); term.setBackgroundColor(bg or colors.black); term.setTextColor(colors.white); term.write((s..string.rep(" ",w)):sub(1,w)) end
- line(1,"STONE | CAL v0.1.0",colors.red)
+ line(1,"STONE | CAL v0.1.1",colors.red)
  line(2,"< Cylinder "..i.." >  "..(d and os.epoch("utc")-seen<=5000 and "ON" or "OFF"),colors.blue)
  line(3,({"TEST","TIMING","COLLECTION"})[page].." (Tab)",colors.gray)
  local r=rows(); for j,v in ipairs(r) do line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end
- if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,"Floor signal: "..(colors.test(d.left,gate[i]) and "ON" or "OFF")) end
- line(h-2,notice); line(h-1,"Arrows / Enter / Tab"); line(h,"Q exit | click rows")
+ if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..(d.beltRunning and "ON" or "OFF")) or ("Floor signal: "..(colors.test(d.left,gate[i]) and "ON" or "OFF"))) end
+ line(h-2,notice); line(h-1,"Arrows / Enter / Tab"); line(h,"X STOP ALL | Q exit",colors.red)
 end
 rednet.broadcast({kind="discover"},protocol)
 local timer=os.startTimer(1)
@@ -47,9 +48,10 @@ while true do
  if e=="timer" and a==timer then rednet.broadcast({kind="discover"},protocol); timer=os.startTimer(1); if pending and os.epoch("utc")-pending>35000 then pending=nil; notice="No reply; verify state" end
  elseif e=="rednet_message" and c==protocol and type(b)=="table" then
   if b.kind=="status" and (not host or host==a) then host=a; d=b; seen=os.epoch("utc")
-  elseif b.kind=="ack" and a==host then pending=nil; notice=b.notice end
+  elseif b.kind=="ack" and a==host and b.request==request then pending=nil; notice=b.notice end
  elseif e=="key" then
-  if a==keys.q then break
+  if a==keys.x then send("stop_all")
+  elseif a==keys.q then break
   elseif a==keys.left then i=(i-2)%8+1; confirm=nil
   elseif a==keys.right then i=i%8+1; confirm=nil
   elseif a==keys.tab then page=page%3+1; sel=1; confirm=nil
@@ -57,7 +59,8 @@ while true do
   elseif a==keys.down then sel=math.min(math.max(1,#rows()),sel+1); confirm=nil
   elseif a==keys.enter then activate(rows()[sel]) end
  elseif e=="mouse_click" and a==1 then
-  if c==2 then i=(b<=select(1,term.getSize())/2 and (i-2)%8+1 or i%8+1); confirm=nil
+  if c==select(2,term.getSize()) then send("stop_all")
+  elseif c==2 then i=(b<=select(1,term.getSize())/2 and (i-2)%8+1 or i%8+1); confirm=nil
   elseif c==3 then page=page%3+1; sel=1; confirm=nil
   elseif c>=5 and rows()[c-4] then sel=c-4; activate(rows()[sel]) end
  end
