@@ -7,13 +7,19 @@ local cfg={pulse=0.2,beltRPM=32,chambers={}}
 for i=1,8 do cfg.chambers[i]={rpm=16,extend=1,retract=1,offset=3,formation=3,drain=3,drop=1} end
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" and type(d.chambers)=="table" then cfg=d end end
 local function save() local f=assert(fs.open(path..".tmp","w")); f.write(textutils.serialize(cfg)); f.close(); if fs.exists(path) then fs.delete(path) end; fs.move(path..".tmp",path) end
+local floorMask=0
+for _,c in ipairs(gate) do floorMask=colors.combine(floorMask,c) end
+local leftMask=colors.subtract(colors.combine(rs.getBundledOutput("left"),floorMask),colors.cyan)
+rs.setBundledOutput("left",leftMask); rs.setBundledOutput("right",0)
 local motors={}
 for i=1,9 do motors[i]=assert(peripheral.wrap("electric_motor_"..(i+2)),"Missing motor "..(i+2)) end
 local function stop() for i=1,9 do pcall(motors[i].stop) end end
 stop()
 local function output(side,c,on)
- local mask=rs.getBundledOutput(side)
- rs.setBundledOutput(side,on and colors.combine(mask,c) or colors.subtract(mask,c))
+ local mask=side=="left" and leftMask or rs.getBundledOutput(side)
+ local nextMask=on and colors.combine(mask,c) or colors.subtract(mask,c)
+ if side=="left" then leftMask=nextMask end
+ if nextMask~=rs.getBundledOutput(side) then rs.setBundledOutput(side,nextMask) end
 end
 rs.setBundledOutput("right",0)
 local modem
@@ -30,7 +36,7 @@ local function log(msg)
  logs[#logs+1]=line; if #logs>100 then table.remove(logs,1) end
  pcall(function() local f=assert(fs.open("stone.log","a")); f.writeLine(tostring(os.epoch("utc")).." "..line); f.close() end)
 end
-log("Calibration started")
+log("Calibration started: floors closed")
 local function status()
  local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
  return {kind="status",cfg=cfg,busy=busy,beltRunning=beltRunning,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
@@ -39,6 +45,7 @@ local function setting(d,i,k)
  if k=="pulse" or k=="beltRPM" then return d[k] end
  return d.chambers[i][k]
 end
+local function closeFloors() output("left",floorMask,true) end
 local function run(m)
  local i=m.i
  assert(type(i)=="number" and i%1==0 and i>=1 and i<=8,"Invalid cylinder")
@@ -57,10 +64,15 @@ local function run(m)
   log("READBACK "..m.field.."="..actual..(m.all and " ALL" or " C"..i))
   return actual
  elseif a=="lava" or a=="water" then
+  assert(colors.test(leftMask,gate[i]),"Close floor first")
   local color=a=="lava" and lava[i] or water[i]
   output("right",color,true); sleep(cfg.pulse); output("right",color,false)
  elseif a=="extend" or a=="retract" then
-  motors[i].setSpeed(a=="extend" and c.rpm or -c.rpm); local untilTime=os.epoch("utc")+1000*(a=="extend" and c.extend or c.retract); while not emergency and os.epoch("utc")<untilTime do sleep(0.05) end; motors[i].stop()
+  local duration=a=="extend" and c.extend or c.retract
+  assert(type(duration)=="number" and duration>=0.1 and duration<=30,"Invalid motion duration")
+  log("MOTOR "..i.." "..a.." "..duration.."s")
+  local ok,err=pcall(function() motors[i].setSpeed(a=="extend" and c.rpm or -c.rpm); local deadline=os.epoch("utc")+duration*1000; while not emergency and os.epoch("utc")<deadline do sleep(0.05) end end)
+  motors[i].stop(); log("MOTOR "..i.." stopped"); if not ok then error(err) end
  elseif a=="gate_on" or a=="gate_off" then output("left",gate[i],a=="gate_on")
  elseif a=="lights_on" or a=="lights_off" then output("left",colors.lightGray,a=="lights_on")
  elseif a=="engine_on" or a=="engine_off" then output("left",colors.cyan,a=="engine_on")
@@ -69,7 +81,7 @@ local function run(m)
  else error("Unknown action") end
 end
 local function halt()
- stop(); beltRunning=false; rs.setBundledOutput("right",0); output("left",colors.cyan,false)
+ closeFloors(); rs.setBundledOutput("right",0); output("left",colors.cyan,false); stop(); beltRunning=false
 end
 local function worker()
  while true do
@@ -78,6 +90,7 @@ local function worker()
   sleep(0.05)
  end
 end
+local lastRequests={}
 local function network()
  while true do
   local sender,m=rednet.receive(protocol)
@@ -85,10 +98,11 @@ local function network()
    if m.kind=="discover" then rednet.send(sender,status(),protocol)
    elseif m.kind=="command" then
     log("RX #"..tostring(m.request).." "..tostring(m.action).." "..tostring(m.field or "").." "..tostring(m.value or "")..(m.all and " ALL" or " C"..tostring(m.i)))
-    if m.action=="stop_all" then emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
+    if m.request~=nil and lastRequests[sender]==m.request and m.action~="stop_all" and m.action~="belt_off" then log("Duplicate ignored")
+    elseif m.action=="stop_all" then emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
     elseif m.action=="belt_off" then motors[9].stop(); beltRunning=false; rednet.send(sender,{kind="ack",ok=true,notice="Belt stopped",request=m.request},protocol)
     elseif busy then log("REJECT busy"); rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
-    else busy=true; job={sender=sender,m=m} end
+    else lastRequests[sender]=m.request; busy=true; job={sender=sender,m=m} end
    end
   end
  end
@@ -101,5 +115,5 @@ local function ui()
  end
 end
 local ok,e=pcall(parallel.waitForAny,worker,network,ui)
-stop(); rs.setBundledOutput("right",0); output("left",colors.cyan,false)
+halt()
 if not ok then printError(e) end
