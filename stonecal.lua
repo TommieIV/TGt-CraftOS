@@ -28,6 +28,10 @@ local function status()
  local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
  return {kind="status",cfg=cfg,busy=busy,beltRunning=beltRunning,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
 end
+local function setting(d,i,k)
+ if k=="pulse" or k=="beltRPM" then return d[k] end
+ return d.chambers[i][k]
+end
 local function run(m)
  local i=m.i
  assert(type(i)=="number" and i%1==0 and i>=1 and i<=8,"Invalid cylinder")
@@ -36,7 +40,13 @@ local function run(m)
   local limits={rpm={-256,256},extend={0.1,30},retract={0.1,30},offset={0,60},formation={0,60},drain={0,60},drop={0.1,30},pulse={0.1,2},beltRPM={-256,256}}
   local l=limits[m.field]; local v=m.value
   assert(l and type(v)=="number" and v>=l[1] and v<=l[2] and v==v,"Invalid setting")
-  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v; if m.field=="beltRPM" and beltRunning then motors[9].setSpeed(v) end else c[m.field]=v end; save()
+  if m.field=="beltRPM" and beltRunning then motors[9].setSpeed(v) end
+  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v else c[m.field]=v end
+  save()
+  local f=assert(fs.open(path,"r")); local saved=textutils.unserialize(f.readAll()); f.close()
+  local actual=setting(saved,i,m.field)
+  assert(actual==v,"Saved value mismatch")
+  return actual
  elseif a=="lava" or a=="water" then
   local color=a=="lava" and lava[i] or water[i]
   output("right",color,true); sleep(cfg.pulse); output("right",color,false)
@@ -55,7 +65,7 @@ end
 local function worker()
  while true do
   if emergency then halt(); emergency=false; busy=false end
-  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt() end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request},protocol) end
+  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt() end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,value=ok and e or nil},protocol) end
   sleep(0.05)
  end
 end
