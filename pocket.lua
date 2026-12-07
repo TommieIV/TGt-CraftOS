@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.4.2
+-- TGt CraftOS Pocket v0.4.3
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -51,7 +51,7 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.4.2",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.4.3",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
   local count=math.max(1,h-6)
@@ -66,7 +66,7 @@ local function draw()
  else
   local online=now()-n.seen<=5
   put(1,3,w," "..d.node.." "..(online and "ONLINE" or "OFFLINE"),colors.white,online and colors.green or colors.red)
-  local tabs=power and {"HOME","GRID"} or {"HOME","CTRL","CAL","SUP","STK"}
+  local tabs=power and {"HOME","GRID","GEN"} or {"HOME","CTRL","CAL","SUP","STK"}
   for i,label in ipairs(tabs) do local x=math.floor((i-1)*w/#tabs)+1; local width=math.floor(i*w/#tabs)-x+1; local j=i
    button(x,4,width,label,function() page=j end,page==i and colors.blue or colors.gray)
   end
@@ -81,10 +81,22 @@ local function draw()
     button(1,16,half," LIGHTS "..on(d.lights),function() send(d.lights and "lights_off" or "lights_on") end,d.lights and colors.green or colors.gray)
     if type(d.dam)=="boolean" then button(half+1,16,w-half,d.dam and " DAM CLOSED" or " DAM OPEN",function() send(d.dam and "dam_open" or "dam_close") end,d.dam and colors.cyan or colors.gray) end
     put(1,5,w," "..d.mode,colors.lightGray,colors.black)
+   elseif page==2 then
+    button(1,6,w," TOP MAIN "..on(d.main0),function() send(d.main0 and "top_main_off" or "top_main_on") end,d.main0 and colors.green or colors.gray)
+    put(1,7,w," "..rate(4).." FE/t",colors.white,colors.black)
+    button(1,8,w," BOTTOM MAIN "..on(d.main1),function() send(d.main1 and "bottom_main_off" or "bottom_main_on") end,d.main1 and colors.green or colors.gray)
+    put(1,9,w," "..rate(3).." FE/t",colors.white,colors.black)
+    button(1,11,w," ISOLATE BANKS",function() send("tie_off") end,d.tie==0 and colors.green or colors.gray)
+    button(1,12,w," BOTTOM > TOP",function() send("tie_bt") end,d.tie==1 and colors.green or colors.gray)
+    put(1,13,w," "..rate(1).." FE/t",colors.white,colors.black)
+    button(1,14,w," TOP > BOTTOM",function() send("tie_tb") end,d.tie==2 and colors.green or colors.gray)
+    put(1,15,w," "..rate(2).." FE/t",colors.white,colors.black)
    else
-    card(6,"MAIN DISTRIBUTION",{"Top "..on(d.main0).." | "..rate(4).." FE/t","Bottom "..on(d.main1).." | "..rate(3).." FE/t"})
-    card(10,"TRANSFER",{d.tie==0 and "ISOLATED" or d.tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM","B>T "..rate(1).." FE/t","T>B "..rate(2).." FE/t"})
-    card(15,"FAULT",{tostring(d.fault or "None")},d.fault and colors.red or colors.gray)
+    button(1,6,w," MODE: "..d.mode,function() send(d.mode=="AUTO" and "manual" or "auto") end,colors.blue)
+    button(1,9,w," TOP CLUTCH "..on(d.gen[1]),function() send(d.gen[1] and "top_gen_off" or "top_gen_on") end,d.gen[1] and colors.green or colors.gray)
+    button(1,11,w," BOTTOM CLUTCH "..on(d.gen[2]),function() send(d.gen[2] and "bottom_gen_off" or "bottom_gen_on") end,d.gen[2] and colors.green or colors.gray)
+    put(1,13,w,d.mode=="AUTO" and " Select MANUAL first" or " Manual clutch control",colors.yellow,colors.black)
+    put(1,15,w,tostring(d.fault or "No fault"),colors.white,d.fault and colors.red or colors.gray)
    end
   elseif page==1 then
    card(6,d.mode or "STATUS",{d.phase or "--","Tree: "..(d.tree and "Detected" or "Not detected"),"Cycles: "..tostring(d.cycles),"Growth: "..(d.growth=="bone" and "Bone meal" or "Natural")},d.fault and colors.red or colors.gray)
@@ -142,6 +154,9 @@ while true do
   elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
    if b.ok and type(b.lights)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.lights=b.lights end
    if b.ok and type(b.dam)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.dam=b.dam end
+   if b.ok and nodes[a] and nodes[a].data.device=="power" then
+    for _,k in ipairs({"main0","main1","gen","tie","mode"}) do if b[k]~=nil then nodes[a].data[k]=b[k] end end
+   end
    pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
   end
  elseif e=="mouse_click" and a==1 then
@@ -156,7 +171,7 @@ while true do
   elseif picker and a==keys.down then nodeOffset=nodeOffset+1
   elseif a==keys.x and not power then send("stop")
   elseif a==keys.g and not power then send("growth_toggle")
-  elseif a==keys.tab then page=page%(power and 2 or 5)+1
+  elseif a==keys.tab then page=page%(power and 3 or 5)+1
   elseif page==5 and a==keys.up then stockOffset=math.max(0,stockOffset-1)
   elseif page==5 and a==keys.down then stockOffset=stockOffset+1
   elseif a==keys.n and #ids>0 then choose(index%#ids+1)
