@@ -19,12 +19,14 @@ rs.setBundledOutput("right",0)
 local modem
 for _,n in ipairs(peripheral.getNames()) do if peripheral.getType(n)=="modem" and peripheral.call(n,"isWireless") then modem=n; break end end
 assert(modem,"Wireless modem required"); rednet.open(modem)
+local beltRunning=false
+local emergency=false
 local busy=false
 local job=nil
 local notice="Verify buckets and floors before testing"
 local function status()
  local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
- return {kind="status",cfg=cfg,busy=busy,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
+ return {kind="status",cfg=cfg,busy=busy,beltRunning=beltRunning,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
 end
 local function run(m)
  local i=m.i
@@ -34,22 +36,26 @@ local function run(m)
   local limits={rpm={-256,256},extend={0.1,30},retract={0.1,30},offset={0,60},formation={0,60},drain={0,60},drop={0.1,30},pulse={0.1,2},beltRPM={-256,256}}
   local l=limits[m.field]; local v=m.value
   assert(l and type(v)=="number" and v>=l[1] and v<=l[2] and v==v,"Invalid setting")
-  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v else c[m.field]=v end; save()
+  if m.field=="pulse" or m.field=="beltRPM" then cfg[m.field]=v; if m.field=="beltRPM" and beltRunning then motors[9].setSpeed(v) end else c[m.field]=v end; save()
  elseif a=="lava" or a=="water" then
   local color=a=="lava" and lava[i] or water[i]
   output("right",color,true); sleep(cfg.pulse); output("right",color,false)
  elseif a=="extend" or a=="retract" then
-  motors[i].setSpeed(a=="extend" and c.rpm or -c.rpm); sleep(a=="extend" and c.extend or c.retract); motors[i].stop()
+  motors[i].setSpeed(a=="extend" and c.rpm or -c.rpm); local untilTime=os.epoch("utc")+1000*(a=="extend" and c.extend or c.retract); while not emergency and os.epoch("utc")<untilTime do sleep(0.05) end; motors[i].stop()
  elseif a=="gate_on" or a=="gate_off" then output("left",gate[i],a=="gate_on")
  elseif a=="lights_on" or a=="lights_off" then output("left",colors.lightGray,a=="lights_on")
  elseif a=="engine_on" or a=="engine_off" then output("left",colors.cyan,a=="engine_on")
- elseif a=="belt_on" then motors[9].setSpeed(cfg.beltRPM)
- elseif a=="belt_off" then motors[9].stop()
+ elseif a=="belt_on" then motors[9].setSpeed(cfg.beltRPM); beltRunning=true
+ elseif a=="belt_off" then motors[9].stop(); beltRunning=false
  else error("Unknown action") end
+end
+local function halt()
+ stop(); beltRunning=false; rs.setBundledOutput("right",0); output("left",colors.cyan,false)
 end
 local function worker()
  while true do
-  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok then stop(); rs.setBundledOutput("right",0) end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice},protocol) end
+  if emergency then halt(); emergency=false; busy=false end
+  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt() end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request},protocol) end
   sleep(0.05)
  end
 end
@@ -59,7 +65,9 @@ local function network()
   if type(m)=="table" then
    if m.kind=="discover" then rednet.send(sender,status(),protocol)
    elseif m.kind=="command" then
-    if busy then rednet.send(sender,{kind="ack",ok=false,notice="Busy"},protocol)
+    if m.action=="stop_all" then emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
+    elseif m.action=="belt_off" then motors[9].stop(); beltRunning=false; rednet.send(sender,{kind="ack",ok=true,notice="Belt stopped",request=m.request},protocol)
+    elseif busy then rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
     else busy=true; job={sender=sender,m=m} end
    end
   end
