@@ -28,6 +28,8 @@ assert(modem,"Wireless modem required"); rednet.open(modem)
 local beltRunning=false
 local emergency=false
 local busy=false
+local phase="Idle"
+local latched=false
 local job=nil
 local notice="Verify buckets and floors before testing"
 local logs={}
@@ -39,18 +41,37 @@ end
 log("Calibration started: floors closed")
 local function status()
  local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
- return {kind="status",cfg=cfg,busy=busy,beltRunning=beltRunning,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
+ return {kind="status",cfg=cfg,busy=busy,phase=phase,latched=latched,beltRunning=beltRunning,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
 end
 local function setting(d,i,k)
  if k=="pulse" or k=="beltRPM" then return d[k] end
  return d.chambers[i][k]
 end
 local function closeFloors() output("left",floorMask,true) end
+local function waitSafe(seconds)
+ local deadline=os.epoch("utc")+seconds*1000
+ while os.epoch("utc")<deadline do assert(not emergency and not latched,"ESTOP"); sleep(0.05) end
+ assert(not emergency and not latched,"ESTOP")
+end
 local function run(m)
  local i=m.i
  assert(type(i)=="number" and i%1==0 and i>=1 and i<=8,"Invalid cylinder")
  local c=cfg.chambers[i]; local a=m.action
- if a=="set" then
+ if a=="reset_stop" then latched=false; phase="Idle"; return
+ elseif a=="cycle" then
+  assert(not latched,"Reset ESTOP first")
+  local function stage(name) assert(not emergency and not latched,"ESTOP"); phase=name; log("C"..i.." "..name) end
+  local function pulse(color) output("right",color,true); waitSafe(cfg.pulse); output("right",color,false) end
+  stage("Close floor"); output("left",gate[i],true); waitSafe(0.5)
+  stage("Lava out"); pulse(lava[i]); waitSafe(c.offset)
+  stage("Water out"); pulse(water[i]); waitSafe(c.formation)
+  stage("Lava retrieve"); pulse(lava[i]); waitSafe(0.5)
+  stage("Water retrieve"); pulse(water[i]); waitSafe(c.drain)
+  stage("Extending"); motors[i].setSpeed(c.rpm); waitSafe(c.extend); motors[i].stop()
+  stage("Retracting"); motors[i].setSpeed(-c.rpm); waitSafe(c.retract); motors[i].stop()
+  stage("Drop"); output("left",gate[i],false); waitSafe(c.drop); output("left",gate[i],true)
+  phase="Cycle complete"; log(phase)
+ elseif a=="set" then
   local limits={rpm={-256,256},extend={0.1,30},retract={0.1,30},offset={0,60},formation={0,60},drain={0,60},drop={0.1,30},pulse={0.1,2},beltRPM={-256,256}}
   local l=limits[m.field]; local v=m.value
   assert(l and type(v)=="number" and v>=l[1] and v<=l[2] and v==v,"Invalid setting")
@@ -86,7 +107,7 @@ end
 local function worker()
  while true do
   if emergency then halt(); emergency=false; busy=false end
-  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt() end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
+  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt(); if j.m.action=="cycle" then latched=true; phase="ESTOP / check fluids" end end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
   sleep(0.05)
  end
 end
@@ -99,8 +120,9 @@ local function network()
    elseif m.kind=="command" then
     log("RX #"..tostring(m.request).." "..tostring(m.action).." "..tostring(m.field or "").." "..tostring(m.value or "")..(m.all and " ALL" or " C"..tostring(m.i)))
     if m.request~=nil and lastRequests[sender]==m.request and m.action~="stop_all" and m.action~="belt_off" then log("Duplicate ignored")
-    elseif m.action=="stop_all" then emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
+    elseif m.action=="stop_all" then latched=true; phase="ESTOP / check fluids"; emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
     elseif m.action=="belt_off" then motors[9].stop(); beltRunning=false; rednet.send(sender,{kind="ack",ok=true,notice="Belt stopped",request=m.request},protocol)
+    elseif latched and m.action~="reset_stop" then rednet.send(sender,{kind="ack",ok=false,notice="ESTOP latched",request=m.request},protocol)
     elseif busy then log("REJECT busy"); rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
     else lastRequests[sender]=m.request; busy=true; job={sender=sender,m=m} end
    end
@@ -109,7 +131,7 @@ local function network()
 end
 local function ui()
  while true do
-  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote only - no automatic cycles"); print(notice); print("Q / Ctrl-T: stop and exit"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
+  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote only - no automatic cycles"); print(phase.." | "..notice); print("Q / Ctrl-T: stop and exit"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
   local timer=os.startTimer(0.5)
   while true do local e,k=os.pullEventRaw(); if e=="terminate" or (e=="key" and k==keys.q) then return end; if e=="timer" and k==timer then break end end
  end
