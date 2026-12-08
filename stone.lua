@@ -113,6 +113,10 @@ end
 
 local enabled,states,active,ready,cycles,due={},{},{},{},{},{}
 local production=false
+local lastStart=nil
+local cursor=1
+local function eligible(i) return enabled[i] and ready[i] and not active[i] end
+local function nextChamber() for n=0,7 do local i=(cursor+n-1)%8+1; if eligible(i) then return i end end end
 local startOffset=3
 local stock={ok=false,full=true,count=0}
 local controlPath="stone-production.cfg"
@@ -149,8 +153,8 @@ local function cycle(i)
 end
 local function chamber(i)
  while true do
-  if production and enabled[i] and ready[i] and not busy and not latched and stock.ok and not stock.full and os.epoch("utc")>=due[i] then
-   active[i]=true; local ok,e=pcall(cycle,i); active[i]=false
+  if production and enabled[i] and ready[i] and not busy and not latched and stock.ok and not stock.full and (not lastStart or os.epoch("utc")-lastStart>=startOffset*1000) and nextChamber()==i then
+   active[i]=true; lastStart=os.epoch("utc"); cursor=i%8+1; log("C"..i.." cycle start"); local ok,e=pcall(cycle,i); active[i]=false
    if not ok then ready[i]=false; states[i]="Interrupted"; fault(e) else states[i]="Idle" end
   end
   sleep(0.1)
@@ -165,7 +169,7 @@ local function inventory()
 end
 local function status()
  local c={}; for i=1,8 do c[i]={enabled=enabled[i],phase=states[i],active=not not active[i],cycles=cycles[i],ready=not not ready[i]} end
- return {v=1,kind="status",node="STONE-001",device="stone",version="0.1.0",mode=latched and "ESTOP" or busy and phase or production and (stock.full and "STOCK PAUSE" or "AUTO") or anyActive() and "DRAINING" or "IDLE",chambers=c,offset=startOffset,lights=colors.test(leftMask,colors.lightGray),belt=beltSpeed,fe=colors.test(leftMask,colors.cyan),stock=stock,notice=notice}
+ return {v=1,kind="status",node="STONE-001",device="stone",version="0.1.1",mode=latched and "ESTOP" or busy and phase or production and (stock.full and "STOCK PAUSE" or "AUTO") or anyActive() and "DRAINING" or "IDLE",chambers=c,offset=startOffset,lights=colors.test(leftMask,colors.lightGray),belt=beltSpeed,fe=colors.test(leftMask,colors.cyan),stock=stock,notice=notice}
 end
 local queue={}
 local function ack(sender,m,ok,reason) rednet.send(sender,{v=1,kind="ack",request=m.request,ok=ok,reason=reason},protocol) end
@@ -194,7 +198,7 @@ local function command(m)
   assert(cfg.beltRPM~=0,"Invalid belt RPM"); busy=true; homeDrills(); busy=false
   local n=0
   for j=1,8 do if enabled[j] then n=n+1; ready[j]=true; fluid[j]={lava="in",water="in"}; output("left",gate[j],true); due[j]=os.epoch("utc")+(n-1)*startOffset*1000 end end
-  assert(n>0,"Enable a chamber"); production=true; return
+  assert(n>0,"Enable a chamber"); lastStart=nil; cursor=1; production=true; return
  end
  assert(not production and not anyActive(),"Stop production first")
  if a=="belt_on" then beltDeadline=nil; feDeadline=nil; targetBelt(cfg.beltRPM,cfg.beltAccel); return end
