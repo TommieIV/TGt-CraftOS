@@ -6,8 +6,11 @@ local path="stone.cfg"
 local cfg={pulse=0.2,beltRPM=32,chambers={}}
 for i=1,8 do cfg.chambers[i]={rpm=16,extend=1,retract=1,offset=3,formation=3,drain=3,drop=1} end
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" and type(d.chambers)=="table" then cfg=d end end
+local newHomeOffset=cfg.homeOffset==nil
+cfg.homeOffset=cfg.homeOffset or 0.5
 cfg.feRun=cfg.feRun or 10; cfg.beltRun=cfg.beltRun or 10; cfg.beltAccel=cfg.beltAccel or 3; cfg.beltDecel=cfg.beltDecel or 3
 local function save() local f=assert(fs.open(path..".tmp","w")); f.write(textutils.serialize(cfg)); f.close(); if fs.exists(path) then fs.delete(path) end; fs.move(path..".tmp",path) end
+if newHomeOffset then save() end
 local floorMask=0
 for _,c in ipairs(gate) do floorMask=colors.combine(floorMask,c) end
 local leftMask=colors.subtract(colors.combine(rs.getBundledOutput("left"),floorMask),colors.cyan)
@@ -87,13 +90,23 @@ local function beltWorker()
   sleep(0.2)
  end
 end
+local function staggerDrills(direction,field,label)
+ assert(type(cfg.homeOffset)=="number" and cfg.homeOffset>=0 and cfg.homeOffset<=30,"Invalid homeOffset (0-30s)")
+ local active={}; local nextIndex=1; local nextStart=os.epoch("utc"); local remaining=8
+ while remaining>0 do
+  waitSafe(0)
+  for i=1,8 do if active[i] and os.epoch("utc")>=active[i] then motors[i].stop(); active[i]=nil; remaining=remaining-1; waitSafe(0); log(label.." C"..i.." stopped") end end
+  if nextIndex<=8 and os.epoch("utc")>=nextStart then
+   local i=nextIndex; local c=cfg.chambers[i]; phase=label.." "..i.."/8"; log(phase.." RPM "..(direction*c.rpm).." time "..c[field]); waitSafe(0)
+   motors[i].setSpeed(direction*c.rpm); active[i]=os.epoch("utc")+c[field]*1000; nextStart=os.epoch("utc")+cfg.homeOffset*1000; nextIndex=i+1
+  else if remaining>0 then waitSafe(0.05) end end
+ end
+ waitSafe(0)
+end
 local function homeDrills()
  homed=false; closeFloors(); rs.setBundledOutput("right",0)
  for i=1,8 do local c=cfg.chambers[i]; assert(type(c.rpm)=="number" and math.abs(c.rpm)>0 and math.abs(c.rpm)<=256 and type(c.retract)=="number" and c.retract>=0.1 and c.retract<=30,"Invalid homing settings C"..i) end
- for i=1,8 do
-  local c=cfg.chambers[i]; waitSafe(0); phase="Homing "..i.."/8"; log(phase.." RPM "..(-c.rpm).." time "..c.retract)
-  motors[i].setSpeed(-c.rpm); waitSafe(c.retract); motors[i].stop(); waitSafe(0.1)
- end
+ staggerDrills(-1,"retract","Homing")
  homed=true; phase="Idle"; notice="Homing complete; verify buckets"; log(notice)
 end
 local function run(m)
@@ -164,7 +177,7 @@ local function park()
  for i=1,8 do local c=cfg.chambers[i]; assert(type(c.rpm)=="number" and math.abs(c.rpm)>0 and math.abs(c.rpm)<=256 and type(c.extend)=="number" and c.extend>=0.1 and c.extend<=30,"Invalid park settings C"..i) end
  beltDeadline=nil; feDeadline=nil; feAuto=false; targetBelt(0,cfg.beltDecel); phase="Parking: belt stop"; local limit=os.epoch("utc")+1000*(cfg.beltDecel+5); while beltRamp do assert(os.epoch("utc")<limit,"Belt stop timeout"); waitSafe(0.1) end
  output("left",colors.cyan,false)
- for i=1,8 do local c=cfg.chambers[i]; phase="Parking "..i.."/8"; log(phase); waitSafe(0); motors[i].setSpeed(c.rpm); waitSafe(c.extend); motors[i].stop() end
+ staggerDrills(1,"extend","Parking")
  waitSafe(0); output("left",floorMask,false); parked=true; phase="Maintenance position"; log(phase)
 end
 local function worker()
