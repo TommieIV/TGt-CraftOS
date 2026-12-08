@@ -11,17 +11,19 @@ local notice="Searching..."
 local pending=nil
 local request=os.epoch("utc")
 local expected=nil
+local activeAction=nil
 local feedback=nil
 local confirm=nil
 local function send(a,field,value,all)
- if not host or os.epoch("utc")-seen>5000 then notice="Offline"; return end
+ if not host or (a~="stop_all" and os.epoch("utc")-seen>5000) then notice="Offline"; return end
  if a~="stop_all" and a~="belt_off" and (pending or d.busy) then notice="Busy"; return end
- request=request+1; rednet.send(host,{kind="command",i=i,action=a,field=field,value=value,all=all,request=request},protocol); pending=os.epoch("utc"); expected=a=="set" and {field=field,value=value,i=i,all=all} or nil; feedback=nil; notice=expected and ("Saving "..tostring(value).."...") or ("Sent "..a)
+ request=request+1; rednet.send(host,{kind="command",i=i,action=a,field=field,value=value,all=all,request=request},protocol); pending=os.epoch("utc"); activeAction=a; expected=a=="set" and {field=field,value=value,i=i,all=all} or nil; feedback=nil; notice=expected and ("Saving "..tostring(value).."...") or ("Sent "..a)
 end
 local function rows()
  if not d then return {} end
  local c=d.cfg.chambers[i]
  if page==1 then return {{"Pulse LAVA","lava"},{"Pulse WATER","water"},{"Extend drill","extend"},{"Retract drill","retract"},{"Close floor","gate_on"},{"Open floor","gate_off"}}
+ elseif page==4 then return {{"Run ONE cycle","cycle"},{"Reset ESTOP","reset_stop"}}
  elseif page==2 then local r={}; for _,k in ipairs({"rpm","extend","retract","offset","formation","drain","drop","pulse"}) do r[#r+1]={k..": "..tostring(c[k] or d.cfg[k]),"set",k} end; return r
  else return {{"Belt RPM: "..d.cfg.beltRPM,"set","beltRPM"},{"Belt ON","belt_on"},{"Belt OFF","belt_off"},{"FE engine ON","engine_on"},{"FE engine OFF","engine_off"},{"Lights ON","lights_on"},{"Lights OFF","lights_off"}} end
 end
@@ -30,26 +32,27 @@ local buffer=""
 local function activate(r)
  if not r then return end
  if r[2]=="set" then if pending or d.busy then notice="Wait for confirmation"; return end; editing=r[3]; buffer=tostring(d.cfg[r[3]] or d.cfg.chambers[i][r[3]]); notice="Edit value, Enter saves"
- elseif r[2]=="lava" or r[2]=="water" then
-  if confirm==r[2]..i then confirm=nil; send(r[2]) else confirm=r[2]..i; notice="Press again to pulse" end
+ elseif r[2]=="lava" or r[2]=="water" or r[2]=="cycle" or r[2]=="reset_stop" then
+  if confirm==r[2]..i then confirm=nil; send(r[2]) else confirm=r[2]..i; notice="Press again to confirm" end
  else confirm=nil; send(r[2]) end
 end
 local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.clear()
  local function line(y,s,bg) term.setCursorPos(1,y); term.setBackgroundColor(bg or colors.black); term.setTextColor(colors.white); term.write((s..string.rep(" ",w)):sub(1,w)) end
- line(1,"STONE | CAL v0.1.5",colors.red)
+ line(1,"STONE | CAL v0.1.6",colors.red)
  line(2,"< Cylinder "..i.." >  "..(d and os.epoch("utc")-seen<=5000 and "ON" or "OFF"),colors.blue)
- line(3,({"TEST","TIMING","COLLECTION"})[page].." (Tab)",colors.gray)
+ line(3,({"TEST","TIMING","COLLECTION","AUTO TEST"})[page].." (Tab)",colors.gray)
  local r=rows(); for j,v in ipairs(r) do line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end
  if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..(d.beltRunning and "ON" or "OFF")) or ("Floor: "..(colors.test(d.left,gate[i]) and "CLOSED" or "OPEN"))) end
- line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,editing and ((editing=="pulse" or editing=="beltRPM") and "Enter save / Esc cancel" or "Enter one / A save all") or "Arrows / Enter / Tab"); line(h,"X STOP ALL | Q exit",colors.red)
+ if page==4 and d then line(8,d.phase or "Idle"); line(9,d.latched and "ESTOP LATCHED" or "One cycle only"); line(10,"Check buckets first") end
+ line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,editing and ((editing=="pulse" or editing=="beltRPM") and "Enter save / Esc cancel" or "Enter one / A save all") or "Arrows / Enter / Tab"); line(h,"X / TAP ESTOP | Q exit",colors.red)
 end
 rednet.broadcast({kind="discover"},protocol)
 local timer=os.startTimer(1)
 while true do
  draw()
  local e,a,b,c=os.pullEvent()
- if e=="timer" and a==timer then rednet.broadcast({kind="discover"},protocol); timer=os.startTimer(1); if pending and os.epoch("utc")-pending>(expected and 5000 or 35000) then pending=nil; expected=nil; feedback=colors.red; notice="No reply; verify state" end
+ if e=="timer" and a==timer then rednet.broadcast({kind="discover"},protocol); timer=os.startTimer(1); if pending and os.epoch("utc")-pending>(expected and 5000 or activeAction=="cycle" and 300000 or 35000) then pending=nil; expected=nil; feedback=colors.red; notice="No reply; verify state" end
  elseif e=="rednet_message" and c==protocol and type(b)=="table" then
   if b.kind=="status" and (not host or host==a) then host=a; d=b; seen=os.epoch("utc")
   elseif b.kind=="ack" and a==host and b.request==request then pending=nil
@@ -77,7 +80,7 @@ while true do
   elseif a==keys.q then break
   elseif a==keys.left then i=(i-2)%8+1; confirm=nil
   elseif a==keys.right then i=i%8+1; confirm=nil
-  elseif a==keys.tab then page=page%3+1; sel=1; confirm=nil
+  elseif a==keys.tab then page=page%4+1; sel=1; confirm=nil
   elseif a==keys.up then sel=math.max(1,sel-1); confirm=nil
   elseif a==keys.down then sel=math.min(math.max(1,#rows()),sel+1); confirm=nil
   elseif a==keys.enter and not b then activate(rows()[sel]) end
@@ -85,7 +88,7 @@ while true do
   editing=nil
   if c==select(2,term.getSize()) then send("stop_all")
   elseif c==2 then i=(b<=select(1,term.getSize())/2 and (i-2)%8+1 or i%8+1); confirm=nil
-  elseif c==3 then page=page%3+1; sel=1; confirm=nil
+  elseif c==3 then page=page%4+1; sel=1; confirm=nil
   elseif c>=5 and rows()[c-4] then sel=c-4; activate(rows()[sel]) end
  end
 end
