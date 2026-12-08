@@ -25,7 +25,7 @@ local function rows()
  if page==1 then return {{"Pulse LAVA","lava"},{"Pulse WATER","water"},{"Extend drill","extend"},{"Retract drill","retract"},{"Close floor","gate_on"},{"Open floor","gate_off"}}
  elseif page==4 then return {{"Run ONE cycle","cycle"},{"Reset ESTOP","reset_stop"}}
  elseif page==2 then local r={}; for _,k in ipairs({"rpm","extend","retract","offset","formation","drain","drop","pulse"}) do r[#r+1]={k..": "..tostring(c[k] or d.cfg[k]),"set",k} end; return r
- else return {{"Belt RPM: "..d.cfg.beltRPM,"set","beltRPM"},{"Belt ON","belt_on"},{"Belt OFF","belt_off"},{"FE engine ON","engine_on"},{"FE engine OFF","engine_off"},{"Lights ON","lights_on"},{"Lights OFF","lights_off"}} end
+ else return {{"Belt RPM: "..d.cfg.beltRPM,"set","beltRPM"},{"Belt ON","belt_on"},{"Belt OFF","belt_off"},{"FE engine ON","engine_on"},{"FE engine OFF","engine_off"},{"Lights ON","lights_on"},{"Lights OFF","lights_off"},{"Accel: "..tostring(d.cfg.beltAccel or 3).."s","set","beltAccel"},{"Decel: "..tostring(d.cfg.beltDecel or 3).."s","set","beltDecel"}} end
 end
 local editing=nil
 local buffer=""
@@ -39,13 +39,13 @@ end
 local function draw()
  local w,h=term.getSize(); term.setBackgroundColor(colors.black); term.clear()
  local function line(y,s,bg) term.setCursorPos(1,y); term.setBackgroundColor(bg or colors.black); term.setTextColor(colors.white); term.write((s..string.rep(" ",w)):sub(1,w)) end
- line(1,"STONE | CAL v0.1.6",colors.red)
+ line(1,"STONE | CAL v0.1.7",colors.red)
  line(2,"< Cylinder "..i.." >  "..(d and os.epoch("utc")-seen<=5000 and "ON" or "OFF"),colors.blue)
  line(3,({"TEST","TIMING","COLLECTION","AUTO TEST"})[page].." (Tab)",colors.gray)
- local r=rows(); for j,v in ipairs(r) do line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end
- if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..(d.beltRunning and "ON" or "OFF")) or ("Floor: "..(colors.test(d.left,gate[i]) and "CLOSED" or "OPEN"))) end
+ local r=rows(); for j,v in ipairs(r) do if j+4<h-4 then line(j+4,(j==sel and "> " or "  ")..v[1],j==sel and colors.blue or colors.gray) end end
+ if d then line(h-4,"Hopper: "..d.hopper.." Barrel: "..d.barrel); line(h-3,page==3 and ("Belt: "..tostring(d.beltSpeed or 0).."/"..tostring(d.beltTarget or 0).." RPM") or ("Floor: "..(colors.test(d.left,gate[i]) and "CLOSED" or "OPEN"))) end
  if page==4 and d then line(8,d.phase or "Idle"); line(9,d.latched and "ESTOP LATCHED" or "One cycle only"); line(10,"Check buckets first") end
- line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,editing and ((editing=="pulse" or editing=="beltRPM") and "Enter save / Esc cancel" or "Enter one / A save all") or "Arrows / Enter / Tab"); line(h,"X / TAP ESTOP | Q exit",colors.red)
+ line(h-2,editing and ("Value: "..buffer.."_") or notice,not editing and feedback or colors.black); line(h-1,editing and ((editing=="pulse" or editing=="beltRPM" or editing=="beltAccel" or editing=="beltDecel") and "Enter save / Esc cancel" or "Enter one / A save all") or "Arrows / Enter / Tab"); line(h,"X / TAP ESTOP | Q exit",colors.red)
 end
 rednet.broadcast({kind="discover"},protocol)
 local timer=os.startTimer(1)
@@ -58,7 +58,7 @@ while true do
   elseif b.kind=="ack" and a==host and b.request==request then pending=nil
    if expected then
     if b.ok and b.field==expected.field and b.i==expected.i and b.value==expected.value and (not not b.all)==(not not expected.all) then
-     if b.field=="pulse" or b.field=="beltRPM" then d.cfg[b.field]=b.value elseif b.all then for n=1,8 do d.cfg.chambers[n][b.field]=b.value end else d.cfg.chambers[b.i][b.field]=b.value end
+     if b.field=="pulse" or b.field=="beltRPM" or b.field=="beltAccel" or b.field=="beltDecel" then d.cfg[b.field]=b.value elseif b.all then for n=1,8 do d.cfg.chambers[n][b.field]=b.value end else d.cfg.chambers[b.i][b.field]=b.value end
      notice=(b.all and "All 8 saved: " or "Verified: ")..tostring(b.value); feedback=colors.green
     else notice=b.ok and "Value mismatch!" or tostring(b.notice); feedback=colors.red end
    else notice=b.notice; feedback=b.ok and colors.green or colors.red end
@@ -71,7 +71,7 @@ while true do
   if a:match("^[0-9.%-]+$") and #a<=12 then buffer=a end
  elseif e=="key" and editing then
   if a==keys.delete then buffer=""
-  elseif not b and (a==keys.enter or (a==keys.a and editing~="pulse" and editing~="beltRPM")) then local v=tonumber(buffer); if v then local field=editing; editing=nil; send("set",field,v,a==keys.a) else notice="Invalid number" end
+  elseif not b and (a==keys.enter or (a==keys.a and editing~="pulse" and editing~="beltRPM" and editing~="beltAccel" and editing~="beltDecel")) then local v=tonumber(buffer); if v then local field=editing; editing=nil; send("set",field,v,a==keys.a) else notice="Invalid number" end
   elseif a==keys.backspace then buffer=buffer:sub(1,-2)
   elseif a==keys.escape then editing=nil; notice="Cancelled"
   elseif a==keys.x then editing=nil; send("stop_all") end
