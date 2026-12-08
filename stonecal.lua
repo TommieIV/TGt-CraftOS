@@ -6,7 +6,7 @@ local path="stone.cfg"
 local cfg={pulse=0.2,beltRPM=32,chambers={}}
 for i=1,8 do cfg.chambers[i]={rpm=16,extend=1,retract=1,offset=3,formation=3,drain=3,drop=1} end
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" and type(d.chambers)=="table" then cfg=d end end
-cfg.beltAccel=cfg.beltAccel or 3; cfg.beltDecel=cfg.beltDecel or 3
+cfg.beltRun=cfg.beltRun or 10; cfg.beltAccel=cfg.beltAccel or 3; cfg.beltDecel=cfg.beltDecel or 3
 local function save() local f=assert(fs.open(path..".tmp","w")); f.write(textutils.serialize(cfg)); f.close(); if fs.exists(path) then fs.delete(path) end; fs.move(path..".tmp",path) end
 local floorMask=0
 for _,c in ipairs(gate) do floorMask=colors.combine(floorMask,c) end
@@ -30,6 +30,7 @@ local beltRunning=false
 local beltSpeed=0
 local beltTarget=0
 local beltRamp=nil
+local beltDeadline=nil
 local emergency=false
 local busy=false
 local phase="Idle"
@@ -45,10 +46,10 @@ end
 log("Calibration started: floors closed")
 local function status()
  local function count(n) local ok,l=pcall(peripheral.call,n,"list"); if not ok then return "?" end; local total=0; for _,v in pairs(l) do total=total+v.count end; return total end
- return {kind="status",cfg=cfg,busy=busy,phase=phase,latched=latched,beltRunning=beltRunning,beltSpeed=beltSpeed,beltTarget=beltTarget,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
+ return {kind="status",cfg=cfg,busy=busy,phase=phase,latched=latched,beltRunning=beltRunning,beltSpeed=beltSpeed,beltTarget=beltTarget,beltRemaining=beltDeadline and math.max(0,math.ceil((beltDeadline-os.epoch("utc"))/1000)) or 0,notice=notice,left=rs.getBundledOutput("left"),hopper=count("minecraft:hopper_4"),barrel=count("sophisticatedstorage:barrel_1")}
 end
 local function setting(d,i,k)
- if k=="pulse" or k=="beltRPM" or k=="beltAccel" or k=="beltDecel" then return d[k] end
+ if k=="pulse" or k=="beltRPM" or k=="beltAccel" or k=="beltDecel" or k=="beltRun" then return d[k] end
  return d.chambers[i][k]
 end
 local function closeFloors() output("left",floorMask,true) end
@@ -68,6 +69,7 @@ local function targetBelt(v,seconds)
 end
 local function beltWorker()
  while true do
+  if beltDeadline and os.epoch("utc")>=beltDeadline then beltDeadline=nil; targetBelt(0,cfg.beltDecel) end
   if beltRamp and not latched and not emergency then
    local r=beltRamp; local t=r.duration==0 and 1 or math.min(1,(os.epoch("utc")-r.start)/r.duration)
    local v=math.floor(r.from+(beltTarget-r.from)*t+0.5)
@@ -94,14 +96,15 @@ local function run(m)
   stage("Water retrieve"); trackedPulse(i,"water","in"); waitSafe(c.drain)
   stage("Extending"); motors[i].setSpeed(c.rpm); waitSafe(c.extend); motors[i].stop()
   stage("Retracting"); motors[i].setSpeed(-c.rpm); waitSafe(c.retract); motors[i].stop()
+  stage("Belt starting"); assert(cfg.beltRPM~=0,"Belt RPM must not be zero"); beltDeadline=nil; targetBelt(cfg.beltRPM,cfg.beltAccel); local limit=os.epoch("utc")+1000*(cfg.beltAccel+5); while beltRamp or beltSpeed~=cfg.beltRPM do assert(os.epoch("utc")<limit,"Belt start timeout"); waitSafe(0.1) end
   stage("Drop"); output("left",gate[i],false); waitSafe(c.drop); output("left",gate[i],true)
-  phase="Cycle complete"; log(phase)
+  beltDeadline=os.epoch("utc")+cfg.beltRun*1000; phase="Cycle complete"; log("Belt run-on "..cfg.beltRun.."s"); log(phase)
  elseif a=="set" then
-  local limits={rpm={-256,256},extend={0.1,30},retract={0.1,30},offset={0,60},formation={0,60},drain={0,60},drop={0.1,30},pulse={0.1,2},beltRPM={-256,256},beltAccel={0,30},beltDecel={0,30}}
+  local limits={rpm={-256,256},extend={0.1,30},retract={0.1,30},offset={0,60},formation={0,60},drain={0,60},drop={0.1,30},pulse={0.1,2},beltRPM={-256,256},beltAccel={0,30},beltDecel={0,30},beltRun={0,300}}
   local l=limits[m.field]; local v=m.value
   assert(l and type(v)=="number" and v>=l[1] and v<=l[2] and v==v,"Invalid setting")
   if m.field=="beltRPM" and beltTarget~=0 then targetBelt(v,math.abs(v)>math.abs(beltSpeed) and cfg.beltAccel or cfg.beltDecel) end
-  if m.field=="pulse" or m.field=="beltRPM" or m.field=="beltAccel" or m.field=="beltDecel" then cfg[m.field]=v elseif m.all then for n=1,8 do cfg.chambers[n][m.field]=v end else c[m.field]=v end
+  if m.field=="pulse" or m.field=="beltRPM" or m.field=="beltAccel" or m.field=="beltDecel" or m.field=="beltRun" then cfg[m.field]=v elseif m.all then for n=1,8 do cfg.chambers[n][m.field]=v end else c[m.field]=v end
   save()
   local f=assert(fs.open(path,"r")); local saved=textutils.unserialize(f.readAll()); f.close()
   local actual=setting(saved,i,m.field)
@@ -121,12 +124,12 @@ local function run(m)
  elseif a=="gate_on" or a=="gate_off" then output("left",gate[i],a=="gate_on")
  elseif a=="lights_on" or a=="lights_off" then output("left",colors.lightGray,a=="lights_on")
  elseif a=="engine_on" or a=="engine_off" then output("left",colors.cyan,a=="engine_on")
- elseif a=="belt_on" then targetBelt(cfg.beltRPM,cfg.beltAccel)
- elseif a=="belt_off" then targetBelt(0,cfg.beltDecel)
+ elseif a=="belt_on" then beltDeadline=nil; targetBelt(cfg.beltRPM,cfg.beltAccel)
+ elseif a=="belt_off" then beltDeadline=nil; targetBelt(0,cfg.beltDecel)
  else error("Unknown action") end
 end
 local function halt()
- beltRamp=nil; beltTarget=0; beltSpeed=0; closeFloors(); rs.setBundledOutput("right",0); output("left",colors.cyan,false); stop(); beltRunning=false
+ beltDeadline=nil; beltRamp=nil; beltTarget=0; beltSpeed=0; closeFloors(); rs.setBundledOutput("right",0); output("left",colors.cyan,false); stop(); beltRunning=false
 end
 local function recover()
  phase="ESTOP retrieving"; busy=true; emergency=false
@@ -157,7 +160,7 @@ local function network()
     log("RX #"..tostring(m.request).." "..tostring(m.action).." "..tostring(m.field or "").." "..tostring(m.value or "")..(m.all and " ALL" or " C"..tostring(m.i)))
     if m.request~=nil and lastRequests[sender]==m.request and m.action~="stop_all" and m.action~="belt_off" then log("Duplicate ignored")
     elseif m.action=="stop_all" then latched=true; phase="ESTOP / check fluids"; emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
-    elseif m.action=="belt_off" then motors[9].stop(); beltRunning=false; rednet.send(sender,{kind="ack",ok=true,notice="Belt stopping",request=m.request},protocol)
+    elseif m.action=="belt_off" and not busy and not latched then beltDeadline=nil; targetBelt(0,cfg.beltDecel); rednet.send(sender,{kind="ack",ok=true,notice="Belt stopping",request=m.request},protocol)
     elseif latched and m.action~="reset_stop" then rednet.send(sender,{kind="ack",ok=false,notice="ESTOP latched",request=m.request},protocol)
     elseif busy then log("REJECT busy"); rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
     else lastRequests[sender]=m.request; busy=true; job={sender=sender,m=m} end
