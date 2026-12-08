@@ -53,20 +53,26 @@ local function waitSafe(seconds)
  while os.epoch("utc")<deadline do assert(not emergency and not latched,"ESTOP"); sleep(0.05) end
  assert(not emergency and not latched,"ESTOP")
 end
+local fluid={}
+for i=1,8 do fluid[i]={lava="unknown",water="unknown"} end
+local function trackedPulse(i,k,target)
+ local color=k=="lava" and lava[i] or water[i]
+ fluid[i][k]="unknown"; output("right",color,true); waitSafe(cfg.pulse); output("right",color,false); fluid[i][k]=target
+end
 local function run(m)
  local i=m.i
  assert(type(i)=="number" and i%1==0 and i>=1 and i<=8,"Invalid cylinder")
  local c=cfg.chambers[i]; local a=m.action
- if a=="reset_stop" then latched=false; phase="Idle"; return
+ if a=="reset_stop" then for n=1,8 do fluid[n]={lava="unknown",water="unknown"} end; latched=false; phase="Idle"; return
  elseif a=="cycle" then
   assert(not latched,"Reset ESTOP first")
   local function stage(name) assert(not emergency and not latched,"ESTOP"); phase=name; log("C"..i.." "..name) end
-  local function pulse(color) output("right",color,true); waitSafe(cfg.pulse); output("right",color,false) end
+  fluid[i]={lava="in",water="in"}
   stage("Close floor"); output("left",gate[i],true); waitSafe(0.5)
-  stage("Lava out"); pulse(lava[i]); waitSafe(c.offset)
-  stage("Water out"); pulse(water[i]); waitSafe(c.formation)
-  stage("Lava retrieve"); pulse(lava[i]); waitSafe(0.5)
-  stage("Water retrieve"); pulse(water[i]); waitSafe(c.drain)
+  stage("Lava out"); trackedPulse(i,"lava","out"); waitSafe(c.offset)
+  stage("Water out"); trackedPulse(i,"water","out"); waitSafe(c.formation)
+  stage("Lava retrieve"); trackedPulse(i,"lava","in"); waitSafe(0.5)
+  stage("Water retrieve"); trackedPulse(i,"water","in"); waitSafe(c.drain)
   stage("Extending"); motors[i].setSpeed(c.rpm); waitSafe(c.extend); motors[i].stop()
   stage("Retracting"); motors[i].setSpeed(-c.rpm); waitSafe(c.retract); motors[i].stop()
   stage("Drop"); output("left",gate[i],false); waitSafe(c.drop); output("left",gate[i],true)
@@ -86,8 +92,7 @@ local function run(m)
   return actual
  elseif a=="lava" or a=="water" then
   assert(colors.test(leftMask,gate[i]),"Close floor first")
-  local color=a=="lava" and lava[i] or water[i]
-  output("right",color,true); sleep(cfg.pulse); output("right",color,false)
+  local old=fluid[i][a]; trackedPulse(i,a,old=="in" and "out" or old=="out" and "in" or "unknown")
  elseif a=="extend" or a=="retract" then
   local duration=a=="extend" and c.extend or c.retract
   assert(type(duration)=="number" and duration>=0.1 and duration<=30,"Invalid motion duration")
@@ -104,9 +109,21 @@ end
 local function halt()
  closeFloors(); rs.setBundledOutput("right",0); output("left",colors.cyan,false); stop(); beltRunning=false
 end
+local function recover()
+ phase="ESTOP retrieving"; busy=true; emergency=false
+ for i=1,8 do for _,k in ipairs({"lava","water"}) do
+  if emergency then phase="ESTOP check fluids"; return end
+  if fluid[i][k]=="out" then
+   local color=k=="lava" and lava[i] or water[i]; fluid[i][k]="unknown"
+   log("ESTOP retrieve C"..i.." "..k); output("right",color,true); sleep(cfg.pulse); output("right",color,false)
+   if not emergency then fluid[i][k]="in"; sleep(0.5) end
+  end
+ end end
+ phase="ESTOP check fluids"; log("Recovery attempted; inspect buckets")
+end
 local function worker()
  while true do
-  if emergency then halt(); emergency=false; busy=false end
+  if emergency then halt(); recover(); busy=false end
   if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt(); if j.m.action=="cycle" then latched=true; phase="ESTOP / check fluids" end end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
   sleep(0.05)
  end
