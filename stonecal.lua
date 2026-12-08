@@ -39,6 +39,9 @@ local homed=false
 local phase="Startup homing"
 local latched=false
 local job=nil
+local maintenanceRequested=false
+local parked=false
+local confirmUntil=0
 local notice="Verify buckets and floors before testing"
 local logs={}
 local function log(msg)
@@ -156,10 +159,19 @@ local function recover()
  end end
  phase="ESTOP check fluids"; log("Recovery attempted; inspect buckets")
 end
+local function park()
+ waitSafe(0); assert(homed,"Home drills first"); closeFloors(); rs.setBundledOutput("right",0)
+ for i=1,8 do local c=cfg.chambers[i]; assert(type(c.rpm)=="number" and math.abs(c.rpm)>0 and math.abs(c.rpm)<=256 and type(c.extend)=="number" and c.extend>=0.1 and c.extend<=30,"Invalid park settings C"..i) end
+ beltDeadline=nil; feDeadline=nil; feAuto=false; targetBelt(0,cfg.beltDecel); phase="Parking: belt stop"; local limit=os.epoch("utc")+1000*(cfg.beltDecel+5); while beltRamp do assert(os.epoch("utc")<limit,"Belt stop timeout"); waitSafe(0.1) end
+ output("left",colors.cyan,false)
+ for i=1,8 do local c=cfg.chambers[i]; phase="Parking "..i.."/8"; log(phase); waitSafe(0); motors[i].setSpeed(c.rpm); waitSafe(c.extend); motors[i].stop() end
+ waitSafe(0); output("left",floorMask,false); parked=true; phase="Maintenance position"; log(phase)
+end
 local function worker()
  local ok,e=pcall(homeDrills); if not ok then latched=true; halt(); phase="Homing interrupted"; notice=tostring(e); log(notice) end; busy=false
  while true do
   if emergency then halt(); recover(); busy=false end
+  if maintenanceRequested then maintenanceRequested=false; local ok,e=pcall(park); if ok then return else parked=false; latched=true; halt(); notice=tostring(e); phase="Parking aborted"; busy=false end end
   if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt(); if j.m.action=="cycle" or not homed then latched=true; phase="ESTOP / check fluids" end end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
   sleep(0.05)
  end
@@ -173,7 +185,7 @@ local function network()
    elseif m.kind=="command" then
     log("RX #"..tostring(m.request).." "..tostring(m.action).." "..tostring(m.field or "").." "..tostring(m.value or "")..(m.all and " ALL" or " C"..tostring(m.i)))
     if m.request~=nil and lastRequests[sender]==m.request and m.action~="stop_all" and m.action~="belt_off" then log("Duplicate ignored")
-    elseif m.action=="stop_all" then latched=true; phase="ESTOP / check fluids"; emergency=true; job=nil; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
+    elseif m.action=="stop_all" then latched=true; phase="ESTOP / check fluids"; emergency=true; job=nil; maintenanceRequested=false; parked=false; halt(); rednet.send(sender,{kind="ack",ok=true,notice="STOP requested",request=m.request},protocol)
     elseif m.action=="belt_off" and not busy and not latched then beltDeadline=nil; targetBelt(0,cfg.beltDecel); rednet.send(sender,{kind="ack",ok=true,notice="Belt stopping",request=m.request},protocol)
     elseif latched and m.action~="reset_stop" then rednet.send(sender,{kind="ack",ok=false,notice="ESTOP latched",request=m.request},protocol)
     elseif busy then log("REJECT busy"); rednet.send(sender,{kind="ack",ok=false,notice="Busy",request=m.request},protocol)
@@ -184,11 +196,11 @@ local function network()
 end
 local function ui()
  while true do
-  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote / single cycle test"); print(phase.." | "..notice); print("Q / Ctrl-T: stop and exit"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
+  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote / single cycle test"); print(phase.." | "..notice); print("Q twice: park (verify dry) | Ctrl-T: stop"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
   local timer=os.startTimer(0.5)
-  while true do local e,k=os.pullEventRaw(); if e=="terminate" or (e=="key" and k==keys.q) then return end; if e=="timer" and k==timer then break end end
+  while true do local e,k=os.pullEventRaw(); if e=="terminate" then return end; if e=="key" and k==keys.q then if busy or latched then notice="Wait until idle; reset ESTOP first" elseif os.epoch("utc")<confirmUntil then busy=true; maintenanceRequested=true; confirmUntil=0 else confirmUntil=os.epoch("utc")+10000; notice="Verify ALL chambers dry. Q again to park" end end; if e=="timer" and k==timer then break end end
  end
 end
 local ok,e=pcall(parallel.waitForAny,worker,network,ui,beltWorker)
-halt()
+if not ok or not parked or emergency or latched then halt() else print("Parked: floors open, drills extended") end
 if not ok then printError(e) end
