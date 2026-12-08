@@ -34,8 +34,9 @@ local beltDeadline=nil
 local feDeadline=nil
 local feAuto=false
 local emergency=false
-local busy=false
-local phase="Idle"
+local busy=true
+local homed=false
+local phase="Startup homing"
 local latched=false
 local job=nil
 local notice="Verify buckets and floors before testing"
@@ -83,11 +84,20 @@ local function beltWorker()
   sleep(0.2)
  end
 end
+local function homeDrills()
+ homed=false; closeFloors(); rs.setBundledOutput("right",0)
+ for i=1,8 do local c=cfg.chambers[i]; assert(type(c.rpm)=="number" and math.abs(c.rpm)>0 and math.abs(c.rpm)<=256 and type(c.retract)=="number" and c.retract>=0.1 and c.retract<=30,"Invalid homing settings C"..i) end
+ for i=1,8 do
+  local c=cfg.chambers[i]; waitSafe(0); phase="Homing "..i.."/8"; log(phase.." RPM "..(-c.rpm).." time "..c.retract)
+  motors[i].setSpeed(-c.rpm); waitSafe(c.retract); motors[i].stop(); waitSafe(0.1)
+ end
+ homed=true; phase="Idle"; notice="Homing complete; verify buckets"; log(notice)
+end
 local function run(m)
  local i=m.i
  assert(type(i)=="number" and i%1==0 and i>=1 and i<=8,"Invalid cylinder")
  local c=cfg.chambers[i]; local a=m.action
- if a=="reset_stop" then for n=1,8 do fluid[n]={lava="unknown",water="unknown"} end; latched=false; phase="Idle"; return
+ if a=="reset_stop" then for n=1,8 do fluid[n]={lava="unknown",water="unknown"} end; latched=false; if not homed then homeDrills() end; phase="Idle"; return
  elseif a=="cycle" then
   assert(not latched,"Reset ESTOP first")
   local function stage(name) assert(not emergency and not latched,"ESTOP"); phase=name; log("C"..i.." "..name) end
@@ -147,9 +157,10 @@ local function recover()
  phase="ESTOP check fluids"; log("Recovery attempted; inspect buckets")
 end
 local function worker()
+ local ok,e=pcall(homeDrills); if not ok then latched=true; halt(); phase="Homing interrupted"; notice=tostring(e); log(notice) end; busy=false
  while true do
   if emergency then halt(); recover(); busy=false end
-  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt(); if j.m.action=="cycle" then latched=true; phase="ESTOP / check fluids" end end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
+  if job then local j=job; job=nil; local ok,e=pcall(run,j.m); if not ok or emergency then halt(); if j.m.action=="cycle" or not homed then latched=true; phase="ESTOP / check fluids" end end; busy=false; notice=ok and ("Done: "..j.m.action) or tostring(e); log("ACK #"..tostring(j.m.request).." "..notice); rednet.send(j.sender,{kind="ack",ok=ok,notice=notice,request=j.m.request,field=j.m.field,i=j.m.i,all=j.m.all,value=ok and e or nil},protocol) end
   sleep(0.05)
  end
 end
@@ -173,7 +184,7 @@ local function network()
 end
 local function ui()
  while true do
-  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote only - no automatic cycles"); print(phase.." | "..notice); print("Q / Ctrl-T: stop and exit"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
+  term.clear(); term.setCursorPos(1,1); print("STONE-001 | CALIBRATION"); print("Pocket remote / single cycle test"); print(phase.." | "..notice); print("Q / Ctrl-T: stop and exit"); local w,h=term.getSize(); for n=math.max(1,#logs-h+5),#logs do print(logs[n]:sub(1,w)) end
   local timer=os.startTimer(0.5)
   while true do local e,k=os.pullEventRaw(); if e=="terminate" or (e=="key" and k==keys.q) then return end; if e=="timer" and k==timer then break end end
  end
