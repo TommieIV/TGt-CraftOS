@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.4.3
+-- TGt CraftOS Pocket v0.5.0
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -14,12 +14,13 @@ local selected=1
 local stockOffset=0
 local function now() return os.epoch("utc")/1000 end
 local function current() return nodes[ids[index]] end
-local function send(action)
+local chamber=1
+local function send(action,i,value)
  local n=current()
  if not n or now()-n.seen>5 then notice="Offline - not sent"; return end
- if pending and action~="stop" then notice="Awaiting reply"; return end
+ if pending and action~="stop" and action~="estop" then notice="Awaiting reply"; return end
  request=request+1
- rednet.send(n.sender,{v=1,kind="command",node=n.data.node,action=action,request=request},protocol)
+ rednet.send(n.sender,{v=1,kind="command",node=n.data.node,action=action,i=i,value=value,request=request},protocol)
  pending={id=request,time=now(),sender=n.sender}; notice="Sent: "..action
 end
 local hits={}
@@ -51,7 +52,7 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.4.3",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.5.0",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
   local count=math.max(1,h-6)
@@ -66,11 +67,30 @@ local function draw()
  else
   local online=now()-n.seen<=5
   put(1,3,w," "..d.node.." "..(online and "ONLINE" or "OFFLINE"),colors.white,online and colors.green or colors.red)
-  local tabs=power and {"HOME","GRID","GEN"} or {"HOME","CTRL","CAL","SUP","STK"}
+  local stone=d.device=="stone"
+  local tabs=stone and {"AUTO","SERVICE"} or power and {"HOME","GRID","GEN"} or {"HOME","CTRL","CAL","SUP","STK"}
   for i,label in ipairs(tabs) do local x=math.floor((i-1)*w/#tabs)+1; local width=math.floor(i*w/#tabs)-x+1; local j=i
    button(x,4,width,label,function() page=j end,page==i and colors.blue or colors.gray)
   end
-  if power then
+  if stone then
+   local half=math.floor(w/2)
+   put(1,5,w,d.mode.." | "..tostring(d.stock.count).." items",colors.white,colors.black)
+   if page==1 then
+    for i=1,8 do local j=i; local c=d.chambers[j]; local x=(i-1)%2==0 and 1 or half+1; local y=6+math.floor((i-1)/2)*2; local width=x==1 and half or w-half
+     button(x,y,width,"C"..j.." "..(c.enabled and "ON" or "OFF"),function() send(c.enabled and "disable" or "enable",j) end,c.enabled and colors.green or colors.gray)
+     put(x,y+1,width,c.phase,colors.white,colors.black)
+    end
+    button(1,14,half,"START ALL",function() send("start") end,colors.green); button(half+1,14,w-half,"STOP ALL",function() send("stop") end,colors.gray)
+    button(1,15,half,"Offset -",function() send("offset",nil,math.max(0,d.offset-0.5)) end); button(half+1,15,w-half,"Offset +",function() send("offset",nil,math.min(30,d.offset+0.5)) end)
+    put(1,16,w,"Offset "..d.offset.."s | Belt "..d.belt,colors.white,colors.black)
+   else
+    button(1,6,half,"< C"..chamber,function() chamber=(chamber-2)%8+1 end); button(half+1,6,w-half,"C"..chamber.." >",function() chamber=chamber%8+1 end)
+    local rows={{"Extend","extend","Retract","retract"},{"Lava pulse","lava","Water pulse","water"},{"Close floor","gate_on","Open floor","gate_off"},{"Belt ON","belt_on","Belt OFF","belt_off"},{"FE ON","engine_on","FE OFF","engine_off"}}
+    for j,a in ipairs(rows) do button(1,6+j,half,a[1],function() send(a[2],chamber) end); button(half+1,6+j,w-half,a[3],function() send(a[4],chamber) end) end
+    button(1,13,w,"Reset ESTOP / home",function() send("reset_stop") end,colors.gray)
+   end
+   button(1,h-3,half,"LIGHTS "..on(d.lights),function() send(d.lights and "lights_off" or "lights_on") end); button(half+1,h-3,w-half,"ESTOP",function() send("estop") end,colors.red)
+  elseif power then
    local function rate(i) return d.flow and d.flow[i] and tostring(d.flow[i].rate) or "?" end
    if page==1 then
     for i=1,2 do local b=d.banks and d.banks[i]; local y=6+(i-1)*5
@@ -148,7 +168,7 @@ while true do
   rednet.broadcast({v=1,kind="discover"},protocol); timer=os.startTimer(1)
   if pending and now()-pending.time>5 then pending=nil; notice="No reply - check status" end
  elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.v==1 then
-  if b.kind=="status" and (b.device=="tree" or b.device=="power") then
+  if b.kind=="status" and (b.device=="tree" or b.device=="power" or b.device=="stone") then
    if not nodes[a] then ids[#ids+1]=a end
    nodes[a]={sender=a,data=b,seen=now()}
   elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
@@ -162,20 +182,21 @@ while true do
  elseif e=="mouse_click" and a==1 then
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" then
-  local n=current(); local power=n and n.data.device=="power"
+  local n=current(); local power=n and n.data.device=="power"; local stone=n and n.data.device=="stone"
   if a==keys.q then break
   elseif a==keys.d and power and not picker and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
   elseif a==keys.l and power and not picker then send(n.data.lights and "lights_off" or "lights_on")
   elseif a==keys.m then picker=not picker
   elseif picker and a==keys.up then nodeOffset=math.max(0,nodeOffset-1)
   elseif picker and a==keys.down then nodeOffset=nodeOffset+1
+  elseif a==keys.x and stone then send("estop")
   elseif a==keys.x and not power then send("stop")
-  elseif a==keys.g and not power then send("growth_toggle")
-  elseif a==keys.tab then page=page%(power and 3 or 5)+1
+  elseif a==keys.g and not power and not stone then send("growth_toggle")
+  elseif a==keys.tab then page=page%(stone and 2 or power and 3 or 5)+1
   elseif page==5 and a==keys.up then stockOffset=math.max(0,stockOffset-1)
   elseif page==5 and a==keys.down then stockOffset=stockOffset+1
   elseif a==keys.n and #ids>0 then choose(index%#ids+1)
-  elseif page==2 and not power then
+  elseif page==2 and not power and not stone then
    if a==keys.up then selected=(selected-2)%#actions+1
    elseif a==keys.down then selected=selected%#actions+1
    elseif a==keys.enter then send(actions[selected][2]) end
