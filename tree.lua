@@ -1,4 +1,4 @@
--- TGt CraftOS | TREE-001 v0.7.0
+-- TGt CraftOS | TREE-001 v0.7.1
 local names={"electric_motor_0","electric_motor_1","electric_motor_2"}
 local cfg={extendRPM=32,extendTime=3,cutTime=5,retractRPM=-32,retractTime=3,plantRPM=32,plantTime=2,boneRPM=64,boneTimeout=30,boneTest=2,bonePause=0.5,sawLocked=0,plantLocked=0,boneLocked=0,cycleDelay=1,cycles=0,boneEnabled=0,resumeAuto=1,autoRequested=0,recycle=1,reserve=64,recycled=0,sapLow=16,boneLow=32,boneFallback=0,boneHopper="minecraft:hopper_0",boneDeployer="create:deployer_0",sapHopper="minecraft:hopper_1",sapDeployer="create:deployer_1",output="sophisticatedstorage:barrel_0"}
 local fields={
@@ -262,7 +262,7 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write(string.sub(s..string.rep(" ",w),1,w))
  end
- line(1,"TGt CraftOS | TREE-001 v0.7.0",colors.red)
+ line(1,"TGt CraftOS | TREE-001 v0.7.1",colors.red)
  local x=1
  for i,t in ipairs(tabs) do
   local s=" "..t.." "; local len=#s
@@ -375,15 +375,18 @@ local function wireless()
  return false
 end
 local function status()
- return {v=1,kind="status",node=node,device="tree",version="0.7.0",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,supplies=supply,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
+ return {v=1,kind="status",node=node,device="tree",version="0.7.1",mode=mode,phase=phase,fault=fault,tree=sensor(),cycles=cfg.cycles,growth=cfg.boneEnabled==1 and "bone" or "natural",remaining=deadline and math.max(0,deadline-now()),rpm=speeds,supplies=supply,calibration=snapshot(),actions={"start","stop","extend","retract","cut","plant","bone","bone_repeat","growth_toggle"}}
 end
+local rebootRequested=false
 local function remote(sender,m)
  if type(m)~="table" or m.v~=1 then return end
  if m.kind=="discover" or (m.kind=="status" and m.node==node) then rednet.send(sender,status(),protocol); return end
  if m.kind~="command" or m.node~=node then return end
  local cmd=m.action
  local ok,reason=true,nil
- if cmd=="stop" then halt("Remote stop")
+ if cmd=="reboot" then
+  if mode~="IDLE" then ok=false; reason="Stop tree first" else rebootRequested=true; exiting=true end
+ elseif cmd=="stop" then halt("Remote stop")
  elseif mode~="IDLE" then ok=false; reason="Busy: stop first"
  elseif cmd=="start" then startAuto(); if mode~="AUTO" then ok=false; reason=fault end
  elseif cmd=="growth_toggle" then cfg.boneEnabled=1-cfg.boneEnabled; save()
@@ -439,3 +442,5 @@ term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.cle
 print("TREE-001 stopped")
 if not ok then cfg.autoRequested=0; pcall(save); print(tostring(err)) end
 if not stopped then print("STOP FAILED: "..why) end
+
+if ok and stopped and rebootRequested then sleep(0.2); os.reboot() end
