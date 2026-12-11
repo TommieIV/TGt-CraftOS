@@ -1,4 +1,4 @@
--- TGt CraftOS POWER-001 v0.4.1
+-- TGt CraftOS POWER-001 v0.4.2
 local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true,gen0=false,gen1=false,tie=0,dam=false,autoTie=false,assistLow=30,assistLoad=500,assistDelay=5,donorReserve=15,assistGap=10,releaseGap=5,reverseDelay=5}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
@@ -23,18 +23,52 @@ local reboot=false
 local previous,previousTime=nil,nil
 local demandSince={}
 local lastOff=0
+local tieSince=nil
+local deficitSince=nil
+local stage="NORMAL"
 local function autoTransfer()
- local t=os.epoch('utc')/1000
+ local t=os.epoch("utc")/1000
  for i=1,2 do local d=data[i]; local old=previous and previous[i]; d.net=old and previousTime and t>previousTime and (d.energy-old)/((t-previousTime)*20) or 0 end
  previous={data[1].energy,data[2].energy}; previousTime=t
- if not cfg.autoTie then demandSince={}; return end
- for i=1,2 do local d=data[i]; local donor=data[3-i]; local load=flow[i==1 and 4 or 3].rate; local main=(i==1 and cfg.main0) or (i==2 and cfg.main1)
-  local need=main and d.net<0 and (d.pct<=cfg.assistLow or load>=cfg.assistLoad) and donor.pct>cfg.donorReserve and donor.pct-d.pct>=cfg.assistGap
-  demandSince[i]=need and (demandSince[i] or t) or nil
+ if not cfg.autoTie then demandSince={}; tieSince=nil; deficitSince=nil; stage="MANUAL TIE"; return end
+ local function main(i) return (i==1 and cfg.main0) or (i==2 and cfg.main1) end
+ local function low(i) return math.max(cfg.assistLow,cfg["low"..(i-1)]) end
+ local function eligible(i)
+  local d,donor=data[i],data[3-i]
+  return main(i) and d.pct<=low(i) and donor.pct>cfg.donorReserve and donor.pct-d.pct>=cfg.assistGap
  end
- if tie~=0 then local i=tie; local d=data[i]; local donor=data[3-i]; local main=(i==1 and cfg.main0) or (i==2 and cfg.main1)
-  if not main or donor.pct<=cfg.donorReserve or donor.pct-d.pct<=cfg.releaseGap then tie=0; lastOff=t; demandSince={} end
- elseif t-lastOff>=cfg.reverseDelay then for i=1,2 do if demandSince[i] and t-demandSince[i]>=cfg.assistDelay then tie=i; break end end end
+ if tie~=0 then
+  local i=tie
+  if not main(i) or data[3-i].pct<=cfg.donorReserve or data[3-i].pct-data[i].pct<=cfg.releaseGap then
+   tie=0; lastOff=t; tieSince=nil; deficitSince=nil
+  end
+ end
+ if tie==0 and t-lastOff>=cfg.reverseDelay then
+  for i=1,2 do if eligible(i) then tie=i; tieSince=t; deficitSince=nil; break end end
+ end
+ if tie~=0 then
+  tieSince=tieSince or t
+  local net=data[1].net+data[2].net
+  if net<0 or data[tie].net<0 then deficitSince=deficitSince or t else deficitSince=nil end
+  stage="BANK ASSIST"
+ else tieSince=nil; deficitSince=nil; stage="NORMAL" end
+end
+local function autoGeneration()
+ if not cfg.auto then return end
+ local t=os.epoch("utc")/1000
+ for i=1,2 do
+  local low,high=cfg["low"..(i-1)],cfg["high"..(i-1)]
+  if low>=high or data[i].pct>=high then gen[i]=false
+  elseif cfg.autoTie and tie~=0 then
+   local critical=data[i].pct<=math.min(low,1)
+   local deficit=deficitSince and t-deficitSince>=cfg.assistDelay and tieSince and t-tieSince>=cfg.assistDelay
+   if critical or deficit then gen[i]=true end
+  elseif data[i].pct<=low then
+   -- No eligible donor: generate rather than wait for a depleted bank.
+   gen[i]=true
+  end
+ end
+ if gen[1] or gen[2] then stage=tie~=0 and "ASSIST + GEN" or "GENERATION" end
 end
 local function poll()
  local nextData,nextFlow={},{}
@@ -42,12 +76,12 @@ local function poll()
  for i=1,4 do nextFlow[i]={rate=relays[i].getThroughput(),powered=relays[i].isPowered()} end
  data,flow=nextData,nextFlow
  autoTransfer()
- if cfg.auto then for i=1,2 do local low=cfg["low"..(i-1)]; local high=cfg["high"..(i-1)]; if low>=high then gen[i]=false elseif data[i].pct<=low then gen[i]=true elseif data[i].pct>=high then gen[i]=false end end end
+ autoGeneration()
  for i=1,2 do if data[i].pct>=100 then gen[i]=false end end
  if cfg.gen0~=gen[1] or cfg.gen1~=gen[2] or cfg.tie~=tie then saveState() end
  apply()
 end
-local function safePoll() local ok,e=pcall(poll); fault=not ok and tostring(e) or nil; if fault then gen={false,false}; tie=0; lastOff=os.epoch('utc')/1000; demandSince={}; previous=nil; apply(); saveState() end end
+local function safePoll() local ok,e=pcall(poll); fault=not ok and tostring(e) or nil; if fault then gen={false,false}; tie=0; lastOff=os.epoch('utc')/1000; demandSince={}; previous=nil; tieSince=nil; deficitSince=nil; apply(); saveState() end end
 local page,sel=1,1
 local pages={"Overview","Generators","Distribution","Transfers","Settings"}
 local function on(v) return v and "ON" or "OFF" end
@@ -109,7 +143,7 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.4.1  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.4.2  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() editing=nil; page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
@@ -121,7 +155,7 @@ local function draw()
    card(x,6,width,6,i==1 and "TOP BANK" or "BOTTOM BANK",{d and percent(d.pct).." "..(d.pct<1 and tostring(d.energy).." FE" or string.format("%.2f MFE",d.energy/1e6)) or "No data","", "Gen: "..on(gen[i]),"Load: "..rate(i==1 and 4 or 3).." FE/t","Main: "..on(i==1 and cfg.main0 or i==2 and cfg.main1)})
    if d then bar(x+1,8,width-2,d.pct) end
   end
-  card(1,13,w,2,"TRANSFER",{tie==0 and "ISOLATED" or (tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM")})
+  card(1,13,w,2,"TRANSFER | "..stage,{tie==0 and "ISOLATED" or (tie==1 and "BOTTOM > TOP" or "TOP > BOTTOM")})
   button(1,15,a," LIGHTS "..on(cfg.lights),act(1),cfg.lights and colors.green or colors.gray)
   button(1,16,a," DAM "..(cfg.dam and "CLOSED" or "OPEN"),act(2),cfg.dam and colors.cyan or colors.gray)
  elseif page==2 then
@@ -220,7 +254,7 @@ local function network()
     rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=reason,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,gen=gen,tie=tie,autoTie=cfg.autoTie,mode=cfg.auto and "AUTO" or "MANUAL"},protocol)
    if reboot then return end
    elseif m.kind=="discover" then
-    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.4.1",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,autoTie=cfg.autoTie,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.4.2",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,autoTie=cfg.autoTie,stage=stage,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
    end
   end
  end
