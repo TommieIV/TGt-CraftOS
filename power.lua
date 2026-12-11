@@ -1,10 +1,10 @@
--- TGt CraftOS POWER-001 v0.3.5
-local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true,gen0=false,gen1=false,tie=0,dam=false}
+-- TGt CraftOS POWER-001 v0.4.0
+local cfg={low0=30,high0=90,low1=30,high1=90,auto=true,lights=true,main0=true,main1=true,gen0=false,gen1=false,tie=0,dam=false,autoTie=false,assistLow=30,assistLoad=500,assistDelay=5,donorReserve=15,assistGap=10,releaseGap=5,reverseDelay=5}
 local path="power.cfg"
 if fs.exists(path) then local f=fs.open(path,"r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])==type(v) then cfg[k]=d[k] end end end end
 local function save() local f=fs.open(path,"w"); f.write(textutils.serialize(cfg)); f.close() end
 local gen={cfg.gen0,cfg.gen1}
-local tie=(cfg.tie==1 or cfg.tie==2) and cfg.tie or 0
+local tie=not cfg.autoTie and (cfg.tie==1 or cfg.tie==2) and cfg.tie or 0
 local function saveState() cfg.gen0=gen[1]; cfg.gen1=gen[2]; cfg.tie=tie; save() end
 local banks,relays={},{}
 for i=0,1 do banks[i+1]=assert(peripheral.wrap("modular_accumulator_"..(1-i)),"Missing bank "..i) end
@@ -19,17 +19,35 @@ local function apply()
 end
 local data,flow={},{}
 local fault=nil
+local reboot=false
+local previous,previousTime=nil,nil
+local demandSince={}
+local lastOff=0
+local function autoTransfer()
+ local t=os.epoch('utc')/1000
+ for i=1,2 do local d=data[i]; local old=previous and previous[i]; d.net=old and t>previousTime and (d.energy-old.energy)/((t-previousTime)*20) or 0 end
+ previous={data[1].energy,data[2].energy}; previousTime=t
+ if not cfg.autoTie then demandSince={}; return end
+ for i=1,2 do local d=data[i]; local donor=data[3-i]; local load=flow[i==1 and 4 or 3].rate; local main=i==1 and cfg.main0 or i==2 and cfg.main1
+  local need=main and d.net<0 and (d.pct<=cfg.assistLow or load>=cfg.assistLoad) and donor.pct>cfg.donorReserve and donor.pct-d.pct>=cfg.assistGap
+  demandSince[i]=need and (demandSince[i] or t) or nil
+ end
+ if tie~=0 then local i=tie; local d=data[i]; local donor=data[3-i]; local main=i==1 and cfg.main0 or i==2 and cfg.main1
+  if not main or donor.pct<=cfg.donorReserve or donor.pct-d.pct<=cfg.releaseGap then tie=0; lastOff=t; demandSince={} end
+ elseif t-lastOff>=cfg.reverseDelay then for i=1,2 do if demandSince[i] and t-demandSince[i]>=cfg.assistDelay then tie=i; break end end end
+end
 local function poll()
  local nextData,nextFlow={},{}
  for i=1,2 do local e=banks[i].getEnergy(); local c=banks[i].getCapacity(); assert(c>0,"Invalid capacity"); nextData[i]={energy=e,capacity=c,pct=e/c*100} end
  for i=1,4 do nextFlow[i]={rate=relays[i].getThroughput(),powered=relays[i].isPowered()} end
  data,flow=nextData,nextFlow
+ autoTransfer()
  if cfg.auto then for i=1,2 do local low=cfg["low"..(i-1)]; local high=cfg["high"..(i-1)]; if low>=high then gen[i]=false elseif data[i].pct<=low then gen[i]=true elseif data[i].pct>=high then gen[i]=false end end end
  for i=1,2 do if data[i].pct>=100 then gen[i]=false end end
  if cfg.gen0~=gen[1] or cfg.gen1~=gen[2] or cfg.tie~=tie then saveState() end
  apply()
 end
-local function safePoll() local ok,e=pcall(poll); fault=not ok and tostring(e) or nil; if fault then gen={false,false}; tie=0; apply(); saveState() end end
+local function safePoll() local ok,e=pcall(poll); fault=not ok and tostring(e) or nil; if fault then gen={false,false}; tie=0; lastOff=os.epoch('utc')/1000; demandSince={}; previous=nil; apply(); saveState() end end
 local page,sel=1,1
 local pages={"Overview","Generators","Distribution","Transfers","Settings"}
 local function on(v) return v and "ON" or "OFF" end
@@ -45,7 +63,7 @@ local function activate()
  if page==1 then if sel==1 then cfg.lights=not cfg.lights else cfg.dam=not cfg.dam end
  elseif page==2 then if sel==1 then cfg.auto=not cfg.auto; gen={false,false} elseif not cfg.auto and not fault then gen[sel-1]=not gen[sel-1] else notice="Select MANUAL first" end
  elseif page==3 then if sel==1 then cfg.main0=not cfg.main0 else cfg.main1=not cfg.main1 end
- elseif page==4 then if fault then return end; tie=0; apply(); sleep(0.1); tie=sel-1
+ elseif page==4 then if fault then return end; cfg.autoTie=false; tie=0; apply(); sleep(0.1); tie=sel-1
  end
  saveState(); apply()
 end
@@ -91,7 +109,7 @@ local function draw()
   put(x,y,width,"",colors.white,colors.lightGray)
   if n>0 then put(x,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
- put(1,1,w,"TGt | POWER-001 v0.3.5  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
+ put(1,1,w,"TGt | POWER-001 v0.4.0  "..(cfg.auto and "AUTO" or "MANUAL"),colors.white,colors.red)
  local labels={"HOME","GEN","MAINS","TIES","SETUP"}
  for i=1,5 do local x=math.floor((i-1)*w/5)+1; local width=math.floor(i*w/5)-x+1; local p=i; button(x,2,width,labels[i],function() editing=nil; page=p; sel=1 end,page==i and colors.blue or colors.gray) end
  local a=math.floor((w-1)/2); local b=w-a-1; local right=a+2
@@ -119,7 +137,7 @@ local function draw()
   card(1,4,w,2,"ISOLATE BANKS",{tie==0 and "ACTIVE" or "Click to isolate"},act(1),tie==0 and colors.green or colors.gray)
   card(1,7,a,4,"BOTTOM > TOP",{rate(1).." FE/t",tie==1 and "ACTIVE" or "OFF","Click to enable"},act(2),tie==1 and colors.green or colors.gray)
   card(right,7,b,4,"TOP > BOTTOM",{rate(2).." FE/t",tie==2 and "ACTIVE" or "OFF","Click to enable"},act(3),tie==2 and colors.green or colors.gray)
-  put(1,12,w,"Manual transfer only - interlocked",colors.yellow,colors.black)
+  button(1,12,w,cfg.autoTie and "AUTO TIE ON" or "AUTO TIE OFF",function() cfg.autoTie=not cfg.autoTie; tie=0; lastOff=os.epoch("utc")/1000; demandSince={}; apply(); saveState() end,cfg.autoTie and colors.green or colors.gray)
  else
   for i,v in ipairs(rows()) do local y=1+i*3; local j=i
    card(1,y,w-8,2,v,{editing and sel==i and ("Enter %: "..buffer.."_") or "Click to type percentage"},function() beginEdit(j) end)
@@ -127,7 +145,7 @@ local function draw()
    button(w-2,y,3," + ",function() editing=nil; sel=j; adjust(1) end)
   end
  end
- if page~=5 then button(right,15,b," STOP GEN / TIES",function() cfg.auto=false; gen={false,false}; tie=0; saveState(); apply(); notice="Generation stopped" end,colors.red) end
+ if page~=5 then button(right,15,b," STOP GEN / TIES",function() cfg.auto=false; cfg.autoTie=false; gen={false,false}; tie=0; saveState(); apply(); notice="Generation stopped" end,colors.red) end
  put(1,h-2,w,fault and ("FAULT: "..fault) or notice,fault and colors.red or colors.yellow,colors.black)
  put(1,h-1,w,"Click cards | Tab pages | X stop",colors.lightGray,colors.black)
  put(1,h,w,editing and "Enter save | C cancel | Backspace" or "Q exit | Settings: click to type",colors.lightGray,colors.black)
@@ -164,7 +182,7 @@ local function ui()
    elseif a==keys.enter then if page==5 then beginEdit(sel) else activate() end
    elseif a==keys.left then adjust(-1)
    elseif a==keys.right then adjust(1)
-   elseif a==keys.x then cfg.auto=false; gen={false,false}; tie=0; saveState(); apply(); notice="Generation and ties stopped" end
+   elseif a==keys.x then cfg.auto=false; cfg.autoTie=false; gen={false,false}; tie=0; saveState(); apply(); notice="Generation and ties stopped" end
    end
   end
  end
@@ -191,19 +209,23 @@ local function network()
      if cfg.auto then ok=false; reason="Select MANUAL first"
      elseif enable and (fault or not data[i] or data[i].pct>=100) then ok=false; reason="Fault or bank full"
      else gen[i]=enable end
+    elseif a=="reboot" then reboot=true
+    elseif a=="tie_auto" then cfg.autoTie=true; tie=0; lastOff=os.epoch("utc")/1000; demandSince={}
     elseif a=="tie_off" or a=="tie_bt" or a=="tie_tb" then
+     cfg.autoTie=false
      if fault and a~="tie_off" then ok=false; reason="Power fault"
      else tie=0; apply(); sleep(0.1); if not fault then tie=a=="tie_bt" and 1 or a=="tie_tb" and 2 or 0 end end
     else ok=false; reason="Unsupported action" end
     if ok then apply(); saveState(); notice="Remote: "..a end
-    rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=reason,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,gen=gen,tie=tie,mode=cfg.auto and "AUTO" or "MANUAL"},protocol)
+    rednet.send(sender,{v=1,kind="ack",node="POWER-001",request=m.request,ok=ok,reason=reason,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,gen=gen,tie=tie,autoTie=cfg.autoTie,mode=cfg.auto and "AUTO" or "MANUAL"},protocol)
+   if reboot then return end
    elseif m.kind=="discover" then
-    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.3.5",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
+    rednet.send(sender,{v=1,kind="status",node="POWER-001",device="power",version="0.4.0",mode=cfg.auto and "AUTO" or "MANUAL",banks=data,flow=flow,gen=gen,tie=tie,autoTie=cfg.autoTie,lights=cfg.lights,dam=cfg.dam,main0=cfg.main0,main1=cfg.main1,fault=fault,settings=cfg},protocol)
    end
   end
  end
 end
 local ok,err=pcall(parallel.waitForAny,controller,ui,network)
-if ok then saveState() else cfg.auto=false; gen={false,false}; tie=0; saveState() end
+if ok then saveState() else cfg.auto=false; cfg.autoTie=false; gen={false,false}; tie=0; saveState() end
  gen={false,false}; tie=0; apply(); term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1)
-if not ok then printError(err) end
+if not ok then printError(err) elseif reboot then sleep(0.2); os.reboot() end
