@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.5.1
+-- TGt CraftOS Pocket v0.5.2
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -53,7 +53,7 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.5.1",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.5.2",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
   local count=math.max(1,h-6)
@@ -69,7 +69,7 @@ local function draw()
   local online=now()-n.seen<=5
   put(1,3,w," "..d.node.." "..(online and "ONLINE" or "OFFLINE"),colors.white,online and colors.green or colors.red)
   local stone=d.device=="stone"
-  local tabs=stone and {"AUTO","SERVICE"} or power and {"HOME","GRID","GEN"} or {"HOME","CTRL","CAL","SUP","STK"}
+  local tabs=stone and {"AUTO","STOCK","SERVICE"} or power and {"HOME","GRID","GEN"} or {"HOME","CTRL","CAL","SUP","STK"}
   for i,label in ipairs(tabs) do local x=math.floor((i-1)*w/#tabs)+1; local width=math.floor(i*w/#tabs)-x+1; local j=i
    button(x,4,width,label,function() page=j end,page==i and colors.blue or colors.gray)
   end
@@ -84,6 +84,15 @@ local function draw()
     button(1,14,half,"START ALL",function() send("start") end,colors.green); button(half+1,14,w-half,"STOP ALL",function() send("stop") end,colors.gray)
     button(1,15,half,"Offset -",function() send("offset",nil,math.max(0,d.offset-0.5)) end); button(half+1,15,w-half,"Offset +",function() send("offset",nil,math.min(30,d.offset+0.5)) end)
     put(1,16,w,"Offset "..d.offset.."s | Belt "..d.belt,colors.white,colors.black)
+   elseif page==2 then
+    local low,high=d.lowStacks or 8,d.highStacks or 16
+    put(1,6,w,"Cobble: "..string.format("%.1f",d.stock.count/64).." stacks",colors.white,colors.gray)
+    put(1,8,w,"Start below: "..low.." stacks",colors.white,colors.black)
+    button(1,9,half," - 1",function() send("stock_low",nil,math.max(0,low-1)) end); button(half+1,9,w-half," + 1",function() send("stock_low",nil,low+1) end)
+    put(1,11,w,"Stop at: "..high.." stacks",colors.white,colors.black)
+    button(1,12,half," - 1",function() send("stock_high",nil,high-1) end); button(half+1,12,w-half," + 1",function() send("stock_high",nil,high+1) end)
+    button(1,14,w,d.stockMode and "STOCK AUTO ARMED" or "ENABLE STOCK AUTO",function() send("stock_auto") end,colors.green)
+    button(1,15,w,"STOP ALL",function() send("stop") end,colors.gray)
    else
     button(1,6,half,"< C"..chamber,function() chamber=(chamber-2)%8+1 end); button(half+1,6,w-half,"C"..chamber.." >",function() chamber=chamber%8+1 end)
     local rows={{"Extend","extend","Retract","retract"},{"Lava pulse","lava","Water pulse","water"},{"Close floor","gate_on","Open floor","gate_off"},{"Belt ON","belt_on","Belt OFF","belt_off"},{"FE ON","engine_on","FE OFF","engine_off"}}
@@ -196,7 +205,7 @@ while true do
   elseif a==keys.x and stone then send("estop")
   elseif a==keys.x and not power then send("stop")
   elseif a==keys.g and not power and not stone then send("growth_toggle")
-  elseif a==keys.tab then page=page%(stone and 2 or power and 3 or 5)+1
+  elseif a==keys.tab then page=page%(stone and 3 or power and 3 or 5)+1
   elseif page==5 and a==keys.up then stockOffset=math.max(0,stockOffset-1)
   elseif page==5 and a==keys.down then stockOffset=stockOffset+1
   elseif a==keys.n and #ids>0 then choose(index%#ids+1)
