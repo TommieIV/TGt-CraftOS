@@ -169,9 +169,10 @@ local function inventory()
 end
 local function status()
  local c={}; for i=1,8 do c[i]={enabled=enabled[i],phase=states[i],active=not not active[i],cycles=cycles[i],ready=not not ready[i]} end
- return {v=1,kind="status",node="STONE-001",device="stone",version="0.1.1",mode=latched and "ESTOP" or busy and phase or production and (stock.full and "STOCK PAUSE" or "AUTO") or anyActive() and "DRAINING" or "IDLE",chambers=c,offset=startOffset,lights=colors.test(leftMask,colors.lightGray),belt=beltSpeed,fe=colors.test(leftMask,colors.cyan),stock=stock,notice=notice}
+ return {v=1,kind="status",node="STONE-001",device="stone",version="0.1.2",mode=latched and "ESTOP" or busy and phase or production and (stock.full and "STOCK PAUSE" or "AUTO") or anyActive() and "DRAINING" or "IDLE",chambers=c,offset=startOffset,lights=colors.test(leftMask,colors.lightGray),belt=beltSpeed,fe=colors.test(leftMask,colors.cyan),stock=stock,notice=notice}
 end
 local queue={}
+local rebootRequested=false
 local function ack(sender,m,ok,reason) rednet.send(sender,{v=1,kind="ack",request=m.request,ok=ok,reason=reason},protocol) end
 local function network()
  while true do
@@ -180,7 +181,11 @@ local function network()
    if m.kind=="discover" then rednet.send(sender,status(),protocol)
    elseif m.kind=="command" and m.node=="STONE-001" then
     if m.action=="estop" then fault("Remote ESTOP"); queue={}; ack(sender,m,true)
+    elseif m.action=="reboot" then
+     if latched or busy or not homed then ack(sender,m,false,"Reset or wait first")
+     else production=false; rebootRequested=true; queue={}; ack(sender,m,true) end
     elseif m.action=="stop" then production=false; ack(sender,m,true)
+    elseif rebootRequested then ack(sender,m,false,"Reboot pending")
     elseif #queue<8 then queue[#queue+1]={sender=sender,m=m} else ack(sender,m,false,"Queue full") end
    end
   end
@@ -224,6 +229,10 @@ local function supervisor()
    end end
    notice="ESTOP: inspect fluids before reset"
   end
+  if rebootRequested and not emergency and not latched and not anyActive() and not beltRamp and not beltDeadline and not feDeadline and beltSpeed==0 and not colors.test(leftMask,colors.cyan) then
+   local dry=true; for i=1,8 do if fluid[i].lava=="out" or fluid[i].water=="out" then dry=false end end
+   if dry then return else rebootRequested=false; notice="Retrieve fluids before reboot" end
+  end
   if #queue>0 and not emergency then local j=table.remove(queue,1); local ok,e=pcall(command,j.m); ack(j.sender,j.m,ok,ok and nil or tostring(e)); if not ok then busy=false; notice=tostring(e); if j.m.action=="start" or j.m.action=="extend" or j.m.action=="retract" or j.m.action=="reset_stop" or j.m.action=="lava" or j.m.action=="water" then fault(e) end end end
   sleep(0.05)
  end
@@ -237,4 +246,4 @@ local function ui()
 end
 local workers={supervisor,network,inventory,beltWorker,ui}
 for i=1,8 do local j=i; workers[#workers+1]=function() chamber(j) end end
-local ok,e=pcall(parallel.waitForAny,table.unpack(workers)); halt(); if not ok then printError(e) end
+local ok,e=pcall(parallel.waitForAny,table.unpack(workers)); halt(); if not ok then printError(e) elseif rebootRequested and not latched then sleep(0.2); os.reboot() end
