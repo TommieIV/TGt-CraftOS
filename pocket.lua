@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.5.0
+-- TGt CraftOS Pocket v0.5.1
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -15,6 +15,7 @@ local stockOffset=0
 local function now() return os.epoch("utc")/1000 end
 local function current() return nodes[ids[index]] end
 local chamber=1
+local rebootConfirm=nil
 local function send(action,i,value)
  local n=current()
  if not n or now()-n.seen>5 then notice="Offline - not sent"; return end
@@ -52,7 +53,7 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.5.0",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.5.1",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
   local count=math.max(1,h-6)
@@ -111,6 +112,7 @@ local function draw()
     put(1,13,w," "..rate(1).." FE/t",colors.white,colors.black)
     button(1,14,w," TOP > BOTTOM",function() send("tie_tb") end,d.tie==2 and colors.green or colors.gray)
     put(1,15,w," "..rate(2).." FE/t",colors.white,colors.black)
+    button(1,16,w,d.autoTie and "AUTO TIE ACTIVE" or "ENABLE AUTO TIE",function() send("tie_auto") end,d.autoTie and colors.green or colors.gray)
    else
     button(1,6,w," MODE: "..d.mode,function() send(d.mode=="AUTO" and "manual" or "auto") end,colors.blue)
     button(1,9,w," TOP CLUTCH "..on(d.gen[1]),function() send(d.gen[1] and "top_gen_off" or "top_gen_on") end,d.gen[1] and colors.green or colors.gray)
@@ -157,7 +159,7 @@ local function draw()
   put(1,h-1,w,power and "L lights | D dam | N next" or "X STOP | N next | Tab",colors.lightGray,colors.black)
  end
  put(1,h-2,w,notice,colors.yellow,colors.black)
- put(1,h,w,"Click cards | Q exit",colors.lightGray,colors.black)
+ put(1,h,w,"R reboot | Q exit",colors.lightGray,colors.black)
 end
 rednet.broadcast({v=1,kind="discover"},protocol)
 local timer=os.startTimer(1)
@@ -175,7 +177,7 @@ while true do
    if b.ok and type(b.lights)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.lights=b.lights end
    if b.ok and type(b.dam)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.dam=b.dam end
    if b.ok and nodes[a] and nodes[a].data.device=="power" then
-    for _,k in ipairs({"main0","main1","gen","tie","mode"}) do if b[k]~=nil then nodes[a].data[k]=b[k] end end
+    for _,k in ipairs({"main0","main1","gen","tie","mode","autoTie"}) do if b[k]~=nil then nodes[a].data[k]=b[k] end end
    end
    pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
   end
@@ -184,6 +186,8 @@ while true do
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"; local stone=n and n.data.device=="stone"
   if a==keys.q then break
+  elseif a==keys.r and not b and n and not picker then
+   if rebootConfirm and rebootConfirm.sender==n.sender and now()-rebootConfirm.time<5 then rebootConfirm=nil; send("reboot") else rebootConfirm={sender=n.sender,time=now()}; notice="R again to reboot" end
   elseif a==keys.d and power and not picker and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
   elseif a==keys.l and power and not picker then send(n.data.lights and "lights_off" or "lights_on")
   elseif a==keys.m then picker=not picker
