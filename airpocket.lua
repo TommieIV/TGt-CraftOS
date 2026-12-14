@@ -1,4 +1,4 @@
--- AIR pocket v0.1.3
+-- AIR pocket v0.1.4
 local protocol="tgt.air.v1"
 local modem=assert(peripheral.find("modem",function(n,m) return m.isWireless() end),"Wireless modem required")
 rednet.open(peripheral.getName(modem))
@@ -10,19 +10,19 @@ local holdMs=250
 local mapping={[keys.up]={1,1},[keys.down]={1,-1},[keys.a]={2,-1},[keys.d]={2,1},[keys.w]={3,1},[keys.s]={3,-1}}
 local fields={"reverse","max","rise","ret","bump"}; local labels={"LIFT","YAW","FWD"}
 local function send(m) if id then rednet.send(id,m,protocol) end end
-local function axes() local function k(n) return held[n] and os.epoch("utc")-held[n]>=holdMs and 1 or 0 end; if setup then return {0,0,0} end; return {k(keys.up)-k(keys.down),k(keys.d)-k(keys.a),k(keys.w)-k(keys.s)} end
+local function axes() local function k(n) return held[n] and os.epoch("utc")-held[n]>=holdMs and 1 or 0 end; if setup or (s and s.trim) then return {0,0,0} end; return {k(keys.up)-k(keys.down),k(keys.d)-k(keys.a),k(keys.w)-k(keys.s)} end
 local function draw()
  term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1); term.setTextColor(colors.cyan); print("TGt | AIR-001")
  term.setTextColor(colors.white)
  if not s or os.epoch("utc")-last>1500 then print("Searching / link lost"); return end
- if s.version~="0.1.3" then print("Update aircraft to 0.1.3"); return end
+ if s.version~="0.1.4" then print("Update aircraft to 0.1.4"); return end
  if setup then
  print("CALIBRATION "..labels[axis]); print("Left/right: motor")
  for j,k in ipairs(fields) do local v=s.cfg[k][axis]; print((j==field and "> " or "  ")..({"Reverse","Max RPM","Ramp up","Ramp down","Bump RPM"})[j]..": "..(j==field and edit~=nil and edit.."_" or (j>2 and v==0 and "INSTANT" or tostring(v)))) end
  print("Enter: edit / save"); print("0 = instant ramp"); print("B: all ramps instant"); print("T: flight  X: stop"); print(notice)
  else
  for i=1,3 do print(string.format("%s %d / %d RPM",labels[i],math.floor(s.rpm[i]+0.5),s.actual[i])); if s.errors[i]~="" then print("! Motor "..i.." error") end end
- print("Cruise:"..(s.cruise and "ON" or "OFF").." Trim:"..(s.trim and "ON" or "OFF")); print("Up/Dn: lift"); print("A/D: yaw  W/S: travel"); print("C: cruise F: trim T: setup"); print("X: ALL STOP")
+ print("Cruise:"..(s.cruise and "ON" or "OFF").." Bump:"..(s.trim and "ON" or "OFF")); print(s.trim and "One press = one step" or "Hold keys to ramp"); print("Up/Dn: lift"); print("A/D: yaw  W/S: travel"); print("C: cruise F: bump T: setup"); print("X: ALL STOP")
  end
 end
 local timer=os.startTimer(0.05)
@@ -47,6 +47,6 @@ while true do
  elseif a==keys.left then axis=(axis+1)%3+1 elseif a==keys.right then axis=axis%3+1 elseif a==keys.up then field=(field+3)%5+1 elseif a==keys.down then field=field%5+1
  elseif a==keys.enter and field==1 and not b then if s then seq=seq+1; pending={kind="config",axis=axis,field="reverse",value=not s.cfg.reverse[axis],request=seq}; pendingAt=os.epoch("utc"); retryAt=pendingAt; send(pending) end
  end
- elseif a==keys.c and not b then send({kind="cruise"}) elseif a==keys.f and not b then send({kind="trim"}) elseif mapping[a] and not held[a] and not b then held[a]=os.epoch("utc"); send({kind="bump",axis=mapping[a][1],dir=mapping[a][2]}) end
+ elseif a==keys.c and not b then send({kind="cruise"}) elseif a==keys.f and not b then held={}; send({kind="input",axes={0,0,0}}); send({kind="trim"}) elseif mapping[a] and not held[a] and not b then held[a]=os.epoch("utc"); if s and s.trim then send({kind="bump",axis=mapping[a][1],dir=mapping[a][2]}) end end
  end
 end
