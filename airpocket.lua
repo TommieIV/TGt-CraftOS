@@ -1,0 +1,40 @@
+-- AIR pocket v0.1.0
+local protocol="tgt.air.v1"
+local modem=assert(peripheral.find("modem",function(n,m) return m.isWireless() end),"Wireless modem required")
+rednet.open(peripheral.getName(modem))
+local id,s,last=nil,nil,0
+local held={}; local setup=false; local axis,field=1,1
+local fields={"reverse","max","rise","ret"}; local labels={"LIFT","YAW","FWD"}
+local function send(m) if id then rednet.send(id,m,protocol) end end
+local function axes() local function k(n) return held[n] and 1 or 0 end; if setup then return {0,0,0} end; return {k(keys.up)-k(keys.down),k(keys.d)-k(keys.a),k(keys.w)-k(keys.s)} end
+local function draw()
+ term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1); term.setTextColor(colors.cyan); print("TGt | AIR-001")
+ term.setTextColor(colors.white)
+ if not s or os.epoch("utc")-last>1500 then print("Searching / link lost"); return end
+ if setup then
+ print("CALIBRATION "..labels[axis]); print("Left/right: motor")
+ for j,k in ipairs(fields) do print((j==field and "> " or "  ")..k..": "..tostring(s.cfg[k][axis])) end
+ print("Up/down: select"); print("+/-: change  Enter: flip"); print("T: flight  X: stop")
+ else
+ for i=1,3 do print(string.format("%s %d / %d RPM",labels[i],math.floor(s.rpm[i]+0.5),s.actual[i])); if s.errors[i]~="" then print("! Motor "..i.." error") end end
+ print("Cruise: "..(s.cruise and "ON" or "OFF")); print("Up/Dn: lift"); print("A/D: yaw  W/S: travel"); print("C: cruise  T: setup"); print("X: ALL STOP")
+ end
+end
+local timer=os.startTimer(0.1)
+while true do
+ local e,a,b,c=os.pullEvent()
+ if e=="timer" and a==timer then
+ if not id or os.epoch("utc")-last>1500 then id=nil; held={}; rednet.broadcast({kind="discover"},protocol) else send({kind="input",axes=axes()}) end
+ draw(); timer=os.startTimer(0.1)
+ elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.kind=="status" and b.node=="AIR-001" and (not id or id==a) then id=a; s=b; last=os.epoch("utc")
+ elseif e=="key_up" then held[a]=nil
+ elseif e=="key" then
+ if a==keys.x then held={}; send({kind="stop"})
+ elseif a==keys.t and not b then setup=not setup; held={}
+ elseif setup then
+ if a==keys.left then axis=(axis+1)%3+1 elseif a==keys.right then axis=axis%3+1 elseif a==keys.up then field=(field+2)%4+1 elseif a==keys.down then field=field%4+1
+ elseif a==keys.enter and field==1 and not b then send({kind="config",axis=axis,field="reverse"})
+ elseif s and field>1 and (a==keys.equals or a==keys.minus) then local k=fields[field]; send({kind="config",axis=axis,field=k,value=s.cfg[k][axis]+(a==keys.equals and 4 or -4)}) end
+ elseif a==keys.c and not b then send({kind="cruise"}) else held[a]=true end
+ end
+end
