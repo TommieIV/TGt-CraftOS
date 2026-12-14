@@ -1,0 +1,43 @@
+-- AIR-001 v0.1.0
+local protocol="tgt.air.v1"
+local names={"back","electric_motor_13","electric_motor_12"}
+local cfg={reverse={false,false,false},max={256,128,128},rise={32,32,32},ret={32,32,32}}
+if fs.exists("air.cfg") then local f=fs.open("air.cfg","r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])=="table" then cfg[k]=d[k] end end end end
+local function save() local f=fs.open("air.cfg","w"); f.write(textutils.serialize(cfg)); f.close() end
+local modem=assert(peripheral.find("modem",function(n,m) return m.isWireless() end),"Wireless modem required")
+rednet.open(peripheral.getName(modem))
+local rpm={0,0,0}; local input={0,0,0}; local actual={0,0,0}; local errors={}; local cruise=false; local last=0; local owner=nil
+local function stop() rpm={0,0,0}; input={0,0,0}; cruise=false end
+local function clamp(x,a,b) return math.max(a,math.min(b,x)) end
+local function tick()
+ local now=os.epoch("utc")
+ if now-last>1200 then input={0,0,0}; cruise=false; owner=nil end
+ for i=1,3 do
+  local v=input[i]
+  if v~=0 then rpm[i]=clamp(rpm[i]+v*cfg.rise[i]*0.1,i==1 and 0 or -cfg.max[i],cfg.max[i])
+  elseif i==2 or (i==3 and not cruise) then local step=cfg.ret[i]*0.1; rpm[i]=rpm[i]>0 and math.max(0,rpm[i]-step) or math.min(0,rpm[i]+step) end
+  local target=math.floor(rpm[i]+0.5)*(cfg.reverse[i] and -1 or 1)
+  local ok,e=pcall(function() local m=assert(peripheral.wrap(names[i]),"Missing "..names[i]); if m.getSpeed()~=target then if target==0 then m.stop() else m.setSpeed(target) end end; actual[i]=m.getSpeed() end)
+  errors[i]=ok and "" or tostring(e)
+ end
+end
+local function status(id) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise},protocol) end
+local function receive(id,m)
+ if type(m)~="table" then return end
+ if m.kind=="discover" then status(id); return end
+ if owner and owner~=id then return end
+ owner=id; last=os.epoch("utc")
+ if m.kind=="input" and type(m.axes)=="table" then for i=1,3 do input[i]=clamp(tonumber(m.axes[i]) or 0,-1,1) end
+ elseif m.kind=="stop" then stop()
+ elseif m.kind=="cruise" then cruise=not cruise
+ elseif m.kind=="config" then local i=tonumber(m.axis); local k=m.field; if i and i>=1 and i<=3 and i%1==0 and (k=="reverse" or k=="max" or k=="rise" or k=="ret") then if k=="reverse" then cfg[k][i]=not cfg[k][i] else cfg[k][i]=clamp(tonumber(m.value) or cfg[k][i],1,256) end; rpm[i]=clamp(rpm[i],i==1 and 0 or -cfg.max[i],cfg.max[i]); save() end end
+ status(id)
+end
+stop(); tick()
+local timer=os.startTimer(0.1)
+while true do
+ local e,a,b,c=os.pullEvent()
+ if e=="timer" and a==timer then tick(); timer=os.startTimer(0.1); term.clear(); term.setCursorPos(1,1); print("AIR-001 | motor test"); for i=1,3 do print(names[i].." "..actual[i].." RPM"); if errors[i]~="" then print(errors[i]) end end
+ elseif e=="rednet_message" and c==protocol then receive(a,b)
+ elseif e=="key" and a==keys.x then stop(); tick() end
+end
