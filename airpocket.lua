@@ -1,11 +1,11 @@
--- AIR pocket v0.1.2
+-- AIR pocket v0.1.3
 local protocol="tgt.air.v1"
 local modem=assert(peripheral.find("modem",function(n,m) return m.isWireless() end),"Wireless modem required")
 rednet.open(peripheral.getName(modem))
 local id,s,last=nil,nil,0
 local held={}; local setup=false; local axis,field=1,1
 local edit=nil
-local pending=nil; local seq=0; local notice=""
+local pending=nil; local pendingAt=0; local retryAt=0; local seq=0; local notice=""
 local holdMs=250
 local mapping={[keys.up]={1,1},[keys.down]={1,-1},[keys.a]={2,-1},[keys.d]={2,1},[keys.w]={3,1},[keys.s]={3,-1}}
 local fields={"reverse","max","rise","ret","bump"}; local labels={"LIFT","YAW","FWD"}
@@ -15,13 +15,14 @@ local function draw()
  term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1); term.setTextColor(colors.cyan); print("TGt | AIR-001")
  term.setTextColor(colors.white)
  if not s or os.epoch("utc")-last>1500 then print("Searching / link lost"); return end
+ if s.version~="0.1.3" then print("Update aircraft to 0.1.3"); return end
  if setup then
  print("CALIBRATION "..labels[axis]); print("Left/right: motor")
  for j,k in ipairs(fields) do local v=s.cfg[k][axis]; print((j==field and "> " or "  ")..({"Reverse","Max RPM","Ramp up","Ramp down","Bump RPM"})[j]..": "..(j==field and edit~=nil and edit.."_" or (j>2 and v==0 and "INSTANT" or tostring(v)))) end
  print("Enter: edit / save"); print("0 = instant ramp"); print("B: all ramps instant"); print("T: flight  X: stop"); print(notice)
  else
  for i=1,3 do print(string.format("%s %d / %d RPM",labels[i],math.floor(s.rpm[i]+0.5),s.actual[i])); if s.errors[i]~="" then print("! Motor "..i.." error") end end
- print("Cruise: "..(s.cruise and "ON" or "OFF")); print("Up/Dn: lift"); print("A/D: yaw  W/S: travel"); print("C: cruise  T: setup"); print("X: ALL STOP")
+ print("Cruise:"..(s.cruise and "ON" or "OFF").." Trim:"..(s.trim and "ON" or "OFF")); print("Up/Dn: lift"); print("A/D: yaw  W/S: travel"); print("C: cruise F: trim T: setup"); print("X: ALL STOP")
  end
 end
 local timer=os.startTimer(0.05)
@@ -29,22 +30,23 @@ while true do
  local e,a,b,c=os.pullEvent()
  if e=="timer" and a==timer then
  if not id or os.epoch("utc")-last>1500 then id=nil; held={}; if pending then pending=nil; notice="Save not confirmed" end; rednet.broadcast({kind="discover"},protocol) else send({kind="input",axes=axes()}) end
+ if pending then local now=os.epoch("utc"); if now-pendingAt>4000 then pending=nil; notice="Save timeout - retry" elseif now-retryAt>400 then send(pending); retryAt=now end end
  draw(); timer=os.startTimer(0.05)
- elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.kind=="status" and b.node=="AIR-001" and (not id or id==a) then id=a; s=b; last=os.epoch("utc"); if pending and b.ack==pending then pending=nil; edit=nil; notice="Saved" end
- elseif e=="char" and edit~=nil and a:match("^%d$") then edit=(edit..a):sub(1,4)
- elseif e=="key_up" then local started=held[a]; held[a]=nil; if not setup then send({kind="input",axes=axes()}); if started and mapping[a] and os.epoch("utc")-started<holdMs then send({kind="bump",axis=mapping[a][1],dir=mapping[a][2]}) end end
+ elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.kind=="status" and b.node=="AIR-001" and (not id or id==a) then id=a; s=b; last=os.epoch("utc"); if pending and b.cfg and b.cfg[pending.field] and b.cfg[pending.field][pending.axis]==pending.value then pending=nil; edit=nil; notice="Saved" end
+ elseif e=="char" and not pending and edit~=nil and a:match("^%d$") then edit=(edit..a):sub(1,4)
+ elseif e=="key_up" then local started=held[a]; held[a]=nil; if not setup then send({kind="input",axes=axes()});  end
  elseif e=="key" then
  if a==keys.x then held={}; send({kind="stop"})
  elseif a==keys.t and not b then setup=not setup; held={}; edit=nil; pending=nil; notice=""; send({kind="input",axes=axes()})
  elseif setup then
- if pending then notice="Waiting for save"
+ if pending then if a==keys.escape then pending=nil; notice="Save cancelled" else notice="Waiting for save" end
  elseif edit~=nil then
- if a==keys.backspace then edit=edit:sub(1,-2) elseif a==keys.enter and not b then if tonumber(edit) and id then seq=seq+1; pending=seq; notice="Saving..."; send({kind="config",axis=axis,field=fields[field],value=tonumber(edit),request=seq}) else notice="Enter a number" end elseif a==keys.escape then edit=nil end
+ if a==keys.backspace then edit=edit:sub(1,-2) elseif a==keys.enter and not b then if tonumber(edit) and id then local k=fields[field]; local v=tonumber(edit); local lo=(k=="max" or k=="bump") and 1 or 0; local hi=(k=="max" or k=="bump") and 256 or 2048; if v<lo or v>hi then notice="Range "..lo.."-"..hi else seq=seq+1; pending={kind="config",axis=axis,field=k,value=v,request=seq}; pendingAt=os.epoch("utc"); retryAt=pendingAt; notice="Saving..."; send(pending) end else notice="Enter a number" end elseif a==keys.escape then edit=nil end
  elseif a==keys.b and not b then send({kind="snappy"})
  elseif a==keys.enter and field>1 and not b then edit=""
  elseif a==keys.left then axis=(axis+1)%3+1 elseif a==keys.right then axis=axis%3+1 elseif a==keys.up then field=(field+3)%5+1 elseif a==keys.down then field=field%5+1
- elseif a==keys.enter and field==1 and not b then send({kind="config",axis=axis,field="reverse"})
+ elseif a==keys.enter and field==1 and not b then if s then seq=seq+1; pending={kind="config",axis=axis,field="reverse",value=not s.cfg.reverse[axis],request=seq}; pendingAt=os.epoch("utc"); retryAt=pendingAt; send(pending) end
  end
- elseif a==keys.c and not b then send({kind="cruise"}) elseif mapping[a] and not held[a] then held[a]=os.epoch("utc") end
+ elseif a==keys.c and not b then send({kind="cruise"}) elseif a==keys.f and not b then send({kind="trim"}) elseif mapping[a] and not held[a] and not b then held[a]=os.epoch("utc"); send({kind="bump",axis=mapping[a][1],dir=mapping[a][2]}) end
  end
 end
