@@ -1,4 +1,4 @@
--- AIR-001 v0.1.3
+-- AIR-001 v0.1.4
 local protocol="tgt.air.v1"
 local names={"back","electric_motor_13","electric_motor_12"}
 local cfg={reverse={false,false,false},max={256,128,128},rise={32,32,32},ret={32,32,32},bump={5,5,5}}
@@ -16,7 +16,7 @@ local function tick()
  if now-last>1200 then input={0,0,0}; cruise=false; trim=false; neutralAt={0,0,0}; owner=nil; savedRequest=nil end
  for i=1,3 do
   local v=input[i]
-  if v~=0 then
+  if v~=0 and not trim then
    
    local rate=(rpm[i]*v<0 or (i==1 and v<0)) and cfg.ret[i] or cfg.rise[i]
    local step=rate==0 and 2*cfg.max[i] or rate*dt
@@ -27,15 +27,15 @@ local function tick()
   errors[i]=ok and "" or tostring(e)
  end
 end
-local function status(id,ack) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise,ack=ack or savedRequest,trim=trim,version='0.1.3'},protocol) end
+local function status(id,ack) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise,ack=ack or savedRequest,trim=trim,version='0.1.4'},protocol) end
 local function receive(id,m)
  if type(m)~="table" then return end
  if m.kind=="discover" then status(id); return end
  if owner and owner~=id then return end
  owner=id; last=os.epoch("utc")
  if m.kind=="input" and type(m.axes)=="table" then for i=1,3 do input[i]=clamp(tonumber(m.axes[i]) or 0,-1,1) end
- elseif m.kind=="trim" then trim=not trim
- elseif m.kind=="bump" then local i=tonumber(m.axis); if i and i%1==0 and i>=1 and i<=3 then rpm[i]=clamp(rpm[i]+clamp(tonumber(m.dir) or 0,-1,1)*cfg.bump[i],i==1 and 0 or -cfg.max[i],cfg.max[i]); neutralAt[i]=os.epoch('utc')+350 end
+ elseif m.kind=="trim" then trim=not trim; input={0,0,0}
+ elseif m.kind=="bump" then local i=tonumber(m.axis); if i and i%1==0 and i>=1 and i<=3 then rpm[i]=clamp(rpm[i]+clamp(tonumber(m.dir) or 0,-1,1)*cfg.bump[i],i==1 and 0 or -cfg.max[i],cfg.max[i]); neutralAt[i]=os.epoch('utc')+350; if trim then tick() end end
  elseif m.kind=="stop" then stop(); tick()
  elseif m.kind=="snappy" then for i=1,3 do cfg.rise[i]=0; cfg.ret[i]=0 end; save()
  elseif m.kind=="cruise" then cruise=not cruise
