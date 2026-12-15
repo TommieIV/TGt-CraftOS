@@ -1,7 +1,7 @@
--- AIR-001 v0.1.6
+-- AIR-001 v0.1.7
 local protocol="tgt.air.v1"
 local names={"back","electric_motor_13","electric_motor_12"}
-local cfg={reverse={false,false,false},max={256,128,128},rise={32,32,32},ret={32,32,32},bump={5,5,5}}
+local cfg={reverse={false,false,false},max={256,128,128},rise={32,32,32},ret={32,32,32},bump={5,5,5},init={26,0,0}}
 if fs.exists("air.cfg") then local f=fs.open("air.cfg","r"); local d=textutils.unserialize(f.readAll()); f.close(); if type(d)=="table" then for k,v in pairs(cfg) do if type(d[k])=="table" then cfg[k]=d[k] end end end end
 local function save() local f=fs.open("air.cfg","w"); f.write(textutils.serialize(cfg)); f.close() end
 local modem=assert(peripheral.find("modem",function(n,m) return m.isWireless() end),"Wireless modem required")
@@ -27,7 +27,7 @@ local function tick()
   errors[i]=ok and "" or tostring(e)
  end
 end
-local function status(id,ack) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise,ack=ack or savedRequest,trim=trim,version='0.1.6'},protocol) end
+local function status(id,ack) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise,ack=ack or savedRequest,trim=trim,version='0.1.7'},protocol) end
 local function receive(id,m)
  if type(m)~="table" then return end
  if m.kind=="discover" then status(id); return end
@@ -35,18 +35,26 @@ local function receive(id,m)
  owner=id; last=os.epoch("utc")
  if m.kind=="input" and type(m.axes)=="table" then for i=1,3 do input[i]=clamp(tonumber(m.axes[i]) or 0,-1,1) end
  elseif m.kind=="trim" and type(m.value)=="boolean" then if trim~=m.value then trim=m.value; input={0,0,0} end
- elseif m.kind=="bump" then local i=tonumber(m.axis); if i and i%1==0 and i>=1 and i<=3 and (i==1 or trim) then rpm[i]=clamp(rpm[i]+clamp(tonumber(m.dir) or 0,-1,1)*cfg.bump[i],i==1 and 0 or -cfg.max[i],cfg.max[i]); neutralAt[i]=os.epoch('utc')+350; tick() end
- elseif m.kind=="stop" then stop(); tick()
+ elseif m.kind=="bump" then local i=tonumber(m.axis); if i and i%1==0 and i>=1 and i<=3 and (i==1 or trim) then local dir=clamp(tonumber(m.dir) or 0,-1,1); local nextRPM=rpm[i]+dir*cfg.bump[i]; if i==1 and rpm[i]==0 and dir>0 then nextRPM=cfg.init[1]>0 and cfg.init[1] or cfg.bump[1] end; rpm[i]=clamp(nextRPM,i==1 and 0 or -cfg.max[i],cfg.max[i]); neutralAt[i]=os.epoch('utc')+350; end
+ elseif m.kind=="stop" then stop()
  elseif m.kind=="snappy" then for i=1,3 do cfg.rise[i]=0; cfg.ret[i]=0 end; save()
  elseif m.kind=="cruise" then cruise=not cruise
- elseif m.kind=="config" then local i=tonumber(m.axis); local k=m.field; if i and i>=1 and i<=3 and i%1==0 and (k=="reverse" or k=="max" or k=="rise" or k=="ret" or k=="bump") then if k=="reverse" then cfg[k][i]=type(m.value)=="boolean" and m.value or (m.value==nil and not cfg[k][i]) else cfg[k][i]=clamp(tonumber(m.value) or cfg[k][i],(k=="max" or k=="bump") and 1 or 0,(k=="max" or k=="bump") and 256 or 2048) end; rpm[i]=clamp(rpm[i],i==1 and 0 or -cfg.max[i],cfg.max[i]); save(); savedRequest=m.request end end
+ elseif m.kind=="config" then local i=tonumber(m.axis); local k=m.field; if i and i>=1 and i<=3 and i%1==0 and (k=="reverse" or k=="max" or k=="rise" or k=="ret" or k=="bump" or (k=="init" and i==1)) then if k=="reverse" then cfg[k][i]=type(m.value)=="boolean" and m.value or (m.value==nil and not cfg[k][i]) else cfg[k][i]=clamp(tonumber(m.value) or cfg[k][i],(k=="max" or k=="bump") and 1 or 0,(k=="max" or k=="bump" or k=="init") and 256 or 2048) end; rpm[i]=clamp(rpm[i],i==1 and 0 or -cfg.max[i],cfg.max[i]); save(); savedRequest=m.request end end
  status(id,m.request)
 end
-stop(); tick()
-local timer=os.startTimer(0.05)
+stop()
+local function control()
+ while true do tick(); sleep(0.05) end
+end
+local function network()
 while true do
  local e,a,b,c=os.pullEvent()
- if e=="timer" and a==timer then tick(); timer=os.startTimer(0.05); term.clear(); term.setCursorPos(1,1); print("AIR-001 | motor test"); for i=1,3 do print(names[i].." "..actual[i].." RPM"); if errors[i]~="" then print(errors[i]) end end
- elseif e=="rednet_message" and c==protocol then receive(a,b)
- elseif e=="key" and a==keys.x then stop(); tick() end
+ if e=="rednet_message" and c==protocol then receive(a,b)
+ elseif e=="key" and a==keys.x then stop(); end
 end
+
+end
+local function display()
+ while true do term.clear(); term.setCursorPos(1,1); print("AIR-001 v0.1.7"); for i=1,3 do print(names[i].." "..actual[i].." RPM"); if errors[i]~="" then print(errors[i]) end end; sleep(0.25) end
+end
+parallel.waitForAny(control,network,display)
