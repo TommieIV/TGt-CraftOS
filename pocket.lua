@@ -1,4 +1,64 @@
--- TGt CraftOS Pocket v0.5.2
+-- TGt CraftOS Pocket v0.6.0
+local function flightPanel()
+-- AIR pocket v0.1.8
+local protocol="tgt.air.v1"
+local modem=assert(peripheral.find("modem",function(n,m) return m.isWireless() end),"Wireless modem required")
+rednet.open(peripheral.getName(modem))
+local id,s,last=nil,nil,0
+local held={}; local setup=false; local axis,field=1,1
+local edit=nil
+local pending=nil; local pendingAt=0; local retryAt=0; local seq=0; local notice=""
+local magnetWanted=nil; local magnetSince=0; local magnetRetry=0; local magnetNotice=""; local modeWanted=nil; local modeSince=0; local modeRetry=0; local modeNotice=""
+local mapping={[keys.up]={1,1},[keys.down]={1,-1},[keys.a]={2,-1},[keys.d]={2,1},[keys.w]={3,1},[keys.s]={3,-1}}
+local fields={"reverse","max","rise","ret","bump","init"}; local labels={"LIFT","YAW","FWD"}
+local function send(m) if id then rednet.send(id,m,protocol) end end
+local function axes() if setup or modeWanted~=nil or (s and s.trim) then return {0,0,0} end; local function pair(pos,neg) local a,b=held[pos],held[neg]; if a and b then return a>b and 1 or -1 elseif a then return 1 elseif b then return -1 else return 0 end end; return {0,pair(keys.d,keys.a),pair(keys.w,keys.s)} end
+local function draw()
+ term.setBackgroundColor(colors.black); term.clear(); term.setCursorPos(1,1); term.setTextColor(colors.cyan); term.setBackgroundColor(colors.red); term.setTextColor(colors.white); term.write((" TGt | AIR-001"..string.rep(" ",term.getSize())):sub(1,term.getSize())); term.setBackgroundColor(colors.black); term.setCursorPos(1,2); print("Q: return to machines")
+ term.setTextColor(colors.white)
+ if not s or os.epoch("utc")-last>1500 then print("Searching / link lost"); return end
+ if s.version~="0.1.8" then print("Update aircraft to 0.1.8"); return end
+ if setup then
+ print("CALIBRATION "..labels[axis]); print("Left/right: motor")
+ for j,k in ipairs(fields) do if j<=5 or axis==1 then local v=s.cfg[k][axis]; print((j==field and "> " or "  ")..({"Reverse","Max RPM","Ramp up","Ramp down","Bump RPM","Init RPM"})[j]..": "..(j==field and edit~=nil and edit.."_" or ((j==3 or j==4) and v==0 and "INSTANT" or tostring(v)))) end end
+ print("Enter: edit / save"); print("0 = instant ramp"); print("B: all ramps instant"); print("T: flight  X: stop"); print(notice)
+ else
+ for i=1,3 do term.setBackgroundColor(colors.gray); term.setTextColor(colors.white); local w=term.getSize(); local line=string.format(" %s %d / %d RPM",labels[i],math.floor(s.rpm[i]+0.5),s.actual[i]); print((line..string.rep(" ",w)):sub(1,w)); term.setBackgroundColor(colors.black); if s.errors[i]~="" then term.setTextColor(colors.red); print("! Motor "..i.." error"); term.setTextColor(colors.white) end end
+ print("Cruise:"..(s.cruise and "ON" or "OFF").." Bump:"..(s.trim and "ON" or "OFF")); print(s.trim and "Yaw/Fwd: bump" or "Yaw/Fwd: ramp"); print("Up/Dn: lift bump always"); print("A/D: yaw  W/S: travel"); print("C: cruise F: bump T: setup"); print("M: Magnet "..(s.magnet and "ON" or "OFF")..(magnetWanted~=nil and "..." or "")); print("X: ALL STOP"); print(modeWanted~=nil and "Switching mode..." or (magnetNotice~="" and magnetNotice or modeNotice))
+ end
+end
+local timer=os.startTimer(0.05)
+while true do
+ local e,a,b,c=os.pullEvent()
+ if e=="key" and a==keys.q then held={}; send({kind="input",axes={0,0,0}}); return
+ elseif e=="timer" and a==timer then
+ if not id or os.epoch("utc")-last>1500 then id=nil; held={}; if pending then pending=nil; notice="Save not confirmed" end; rednet.broadcast({kind="discover"},protocol) else send({kind="input",axes=axes()}) end
+ if pending then local now=os.epoch("utc"); if now-pendingAt>4000 then pending=nil; notice="Save timeout - retry" elseif now-retryAt>400 then send(pending); retryAt=now end end
+ if modeWanted~=nil then local now=os.epoch("utc"); if now-modeSince>4000 then modeWanted=nil; modeNotice="Mode timeout - retry" elseif now-modeRetry>=250 then send({kind="trim",value=modeWanted}); modeRetry=now end end
+ if magnetWanted~=nil then local now=os.epoch("utc"); if now-magnetSince>4000 then magnetWanted=nil; magnetNotice="Magnet not confirmed" elseif now-magnetRetry>=250 then send({kind="magnet",value=magnetWanted}); magnetRetry=now end end
+ draw(); timer=os.startTimer(0.05)
+ elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.kind=="status" and b.node=="AIR-001" and (not id or id==a) then id=a; s=b; last=os.epoch("utc"); if magnetWanted~=nil and b.magnet==magnetWanted then magnetWanted=nil; magnetNotice="Magnet confirmed" end; if modeWanted~=nil and b.trim==modeWanted then modeWanted=nil; modeNotice="Mode confirmed" end; if pending and b.cfg and b.cfg[pending.field] and b.cfg[pending.field][pending.axis]==pending.value then pending=nil; edit=nil; notice="Saved" end
+ elseif e=="char" and not pending and edit~=nil and a:match("^%d$") then edit=(edit..a):sub(1,4)
+ elseif e=="key_up" then local started=held[a]; held[a]=nil; if not setup then send({kind="input",axes=axes()});  end
+ elseif e=="key" then
+ if a==keys.x then held={}; modeWanted=nil; send({kind="stop"})
+ elseif a==keys.t and not b then setup=not setup; held={}; edit=nil; pending=nil; notice=""; send({kind="input",axes=axes()})
+ elseif setup then
+ if pending then if a==keys.escape then pending=nil; notice="Save cancelled" else notice="Waiting for save" end
+ elseif edit~=nil then
+ if a==keys.backspace then edit=edit:sub(1,-2) elseif a==keys.enter and not b then if tonumber(edit) and id then local k=fields[field]; local v=tonumber(edit); local lo=(k=="max" or k=="bump") and 1 or 0; local hi=(k=="max" or k=="bump" or k=="init") and 256 or 2048; if v<lo or v>hi then notice="Range "..lo.."-"..hi else seq=seq+1; pending={kind="config",axis=axis,field=k,value=v,request=seq}; pendingAt=os.epoch("utc"); retryAt=pendingAt; notice="Saving..."; send(pending) end else notice="Enter a number" end elseif a==keys.escape then edit=nil end
+ elseif a==keys.b and not b then send({kind="snappy"})
+ elseif a==keys.enter and field>1 and not b then edit=""
+ elseif a==keys.left then axis=(axis+1)%3+1; field=math.min(field,axis==1 and 6 or 5) elseif a==keys.right then axis=axis%3+1; field=math.min(field,axis==1 and 6 or 5) elseif a==keys.up then local n=axis==1 and 6 or 5; field=(field+n-2)%n+1 elseif a==keys.down then field=field%(axis==1 and 6 or 5)+1
+ elseif a==keys.enter and field==1 and not b then if s then seq=seq+1; pending={kind="config",axis=axis,field="reverse",value=not s.cfg.reverse[axis],request=seq}; pendingAt=os.epoch("utc"); retryAt=pendingAt; send(pending) end
+ end
+ elseif a==keys.m and not b and id and s and s.version=="0.1.8" then if magnetWanted==nil then magnetWanted=not s.magnet; magnetSince=os.epoch("utc"); magnetRetry=magnetSince; magnetNotice=""; send({kind="magnet",value=magnetWanted}) end
+ elseif a==keys.c and not b then send({kind="cruise"}) elseif a==keys.f and not b and s and id then held={}; if modeWanted==nil then modeWanted=not s.trim; modeSince=os.epoch("utc"); modeRetry=modeSince; send({kind="trim",value=modeWanted}) end elseif mapping[a] and not held[a] and not b and modeWanted==nil then held[a]=os.epoch("utc"); if mapping[a][1]==1 or (s and s.trim) then send({kind="bump",axis=mapping[a][1],dir=mapping[a][2]}) else send({kind="input",axes=axes()}) end end
+ end
+end
+
+end
+
 local protocol="tgt.craftos.v1"
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -26,6 +86,7 @@ local function send(action,i,value)
 end
 local hits={}
 local picker=false
+local openFlight=false
 local nodeOffset=0
 local function choose(i) index=i; page=1; selected=1; stockOffset=0; picker=false end
 local function draw()
@@ -53,10 +114,10 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.5.2",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.6.0",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
-  local count=math.max(1,h-6)
+  local count=math.max(1,h-7)
   nodeOffset=math.max(0,math.min(nodeOffset,#ids-count))
   for i=1,count do local j=i+nodeOffset; local node=nodes[ids[j]]
    if node then local online=now()-node.seen<=5
@@ -64,6 +125,7 @@ local function draw()
    end
   end
   if #ids==0 then card(4,"DISCOVERY",{"Searching for machines..."}) end
+  button(1,h-3,w," AIR-001 | FLIGHT >",function() openFlight=true end,colors.cyan)
   put(1,h-1,w,"Click node | Up/Down",colors.lightGray,colors.black)
  else
   local online=now()-n.seen<=5
@@ -173,6 +235,7 @@ end
 rednet.broadcast({v=1,kind="discover"},protocol)
 local timer=os.startTimer(1)
 while true do
+ if openFlight then openFlight=false; flightPanel(); picker=true; notice="Flight panel closed"; rednet.broadcast({v=1,kind="discover"},protocol) end
  draw()
  local e,a,b,c=os.pullEvent()
  if e=="timer" and a==timer then
@@ -194,7 +257,8 @@ while true do
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"; local stone=n and n.data.device=="stone"
-  if a==keys.q then break
+  if a==keys.f and (picker or not n) then openFlight=true
+  elseif a==keys.q then break
   elseif a==keys.r and not b and n and not picker then
    if rebootConfirm and rebootConfirm.sender==n.sender and now()-rebootConfirm.time<5 then rebootConfirm=nil; send("reboot") else rebootConfirm={sender=n.sender,time=now()}; notice="R again to reboot" end
   elseif a==keys.d and power and not picker and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
