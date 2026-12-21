@@ -1,5 +1,5 @@
--- TGt CraftOS Bone remote v0.3.0 (Pocket or PC)
-local VERSION,PROTO="0.3.0","tgt.bone.v1"
+-- TGt CraftOS Bone remote v0.4.0 (Pocket or PC)
+local VERSION,PROTO="0.4.0","tgt.bone.v1"
 local args={...}
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -178,7 +178,7 @@ local function draw()
    btn(half+1,11,w-half," Go home",function() send("return",role) end,colors.blue)
    btn(1,12,w," STOP",function() send("stop") end,colors.red)
    btn(1,14,w,confirm and confirm.role=="cycle" and " CONFIRM HARVEST" or (d.workerRole=="main" and " GROW + HARVEST" or " HARVEST ONLY"),startCycle,confirm and confirm.role=="cycle" and colors.orange or colors.green)
-   put(1,15,w,d.atHome and " At home" or " Away from home",d.atHome and colors.lime or colors.orange)
+   put(1,15,w,d.atHome and " At home" or d.plotSafe and " In plot | lane clear" or d.airspace and " Airspace reserved" or " Away from home",(d.atHome or d.plotSafe) and colors.lime or colors.orange)
    put(1,16,w," "..tostring(d.lastResult or ""),colors.lightGray)
    put(1,17,w," G:test H:home",colors.lightGray)
   else put(1,4,w," No turtle selected") end
