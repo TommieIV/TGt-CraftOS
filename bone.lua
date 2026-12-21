@@ -1,5 +1,5 @@
--- TGt CraftOS bone controller v0.2.0
-local VERSION,PROTO,PATH="0.2.0","tgt.bone.v1",".bone.cfg"
+-- TGt CraftOS bone controller v0.2.1
+local VERSION,PROTO,PATH="0.2.1","tgt.bone.v1",".bone.cfg"
 local args={...}
 local roles={"stone","coal","bone","output"}
 local names={stone="Stone",coal="Coal",bone="Bone meal",output="Harvest"}
@@ -69,7 +69,7 @@ for _,n in ipairs(peripheral.getNames()) do
 end
 assert(opened,"Wireless modem required on controller (in addition to inventory network)")
 local stocks,workers={},{}
-local auto,autoNotice,dispatch,lastWorker,nextAt=false,"Auto off",nil,nil,0
+local auto,autoNotice,dispatch,nextRole,nextAt=false,"Auto off",nil,"main",0
 local serial=0
 local function sendWorker(id,action)
  serial=serial+1
@@ -80,7 +80,7 @@ end
 local function setAuto(action)
  if action=="auto_start" then
   if cfg.lock or dispatch then return false,"Finish current job first" end
-  auto=true; autoNotice="Waiting for ready turtles"; nextAt=0; return true,autoNotice
+  auto=true; autoNotice="Waiting for ready turtles"; nextRole="main"; nextAt=0; return true,autoNotice
  elseif action=="auto_off" then auto=false; autoNotice="Auto off - current job finishes"; return true,autoNotice
  elseif action=="stop_all" then
   auto=false; autoNotice="Stop requested"; dispatch=nil
@@ -123,7 +123,7 @@ local function autoTick()
    auto=false; autoNotice=d.rejected or (w.data.lastResult~="" and w.data.lastResult) or "Worker rejected cycle"; dispatch=nil; return
   end
   if d.seenBusy and not w.data.busy and w.data.phase=="Done" and not cfg.lock then
-   lastWorker=d.id; dispatch=nil; nextAt=now()+5000; autoNotice=auto and "Next cycle in 5s" or "Auto off"; return
+   nextRole=d.role=="main" and "helper" or "main"; dispatch=nil; nextAt=now()+5000; autoNotice=auto and ("Next: "..nextRole.." in 5s") or "Auto off"; return
   end
   if not d.seenBusy and now()-d.at>12000 then
    auto=false; autoNotice="Cycle did not start"; dispatch=nil; sendWorker(d.id,"stop")
@@ -131,21 +131,21 @@ local function autoTick()
   return
  end
  if not auto or cfg.lock or now()<nextAt then return end
- local ids={}
+ local assigned={}
  for id,w in pairs(workers) do
   local d=w.data
-  if now()-w.seen>6500 or d.version~=VERSION or not d.atHome or d.busy or d.recording or d.lease then autoNotice="Waiting for both at home"; return end
+  if now()-w.seen>6500 or d.version~=VERSION or not d.atHome or d.busy or d.recording or d.lease or d.sourceRepair then autoNotice="Waiting for both at home"; return end
+  if d.workerRole~="main" and d.workerRole~="helper" then autoNotice="Assign MAIN and HELPER"; return end
+  if assigned[d.workerRole] then autoNotice="Need one MAIN and one HELPER"; return end
   if not d.points then autoNotice="Teach turtle points"; return end
-  for _,r in ipairs({"stone","coal","bone","output","corner1","corner2","source"}) do if not d.points[r] then autoNotice="Teach "..r.." on "..d.name; return end end
-  ids[#ids+1]=id
+  for _,r in ipairs({"stone","coal","output","corner1","corner2"}) do if not d.points[r] then autoNotice="Teach "..r.." on "..d.name; return end end
+  if d.workerRole=="main" and (not d.points.bone or not d.points.source_top) then autoNotice="Teach MAIN bone/source_top"; return end
+  assigned[d.workerRole]=id
  end
- if #ids<2 then autoNotice="Waiting for two turtles"; return end
- table.sort(ids)
- local index=0
- for i,id in ipairs(ids) do if id==lastWorker then index=i end end
- local id=ids[index%#ids+1]
+ if not assigned.main or not assigned.helper then autoNotice="Waiting for MAIN and HELPER"; return end
+ local id=assigned[nextRole]
  local request=sendWorker(id,"cycle")
- dispatch={id=id,request=request,at=now()}; autoNotice="Starting "..workers[id].data.name
+ dispatch={id=id,role=nextRole,request=request,at=now()}; autoNotice="Starting "..nextRole..": "..workers[id].data.name
 end
 local function status()
  return {v=1,kind="controller",version=VERSION,farm=cfg.farm,stocks=stocks,lock=cfg.lock,auto=auto,autoNotice=autoNotice}
@@ -174,7 +174,7 @@ local function service()
     if cfg.lock and cfg.lock.owner==a and cfg.lock.token==b.token then ok=true
     elseif not cfg.lock then
      local w=workers[a]
-     if not w or now()-w.seen>6500 or w.data.version~=VERSION or not w.data.trusted or (not w.data.atHome and b.purpose~="return") then reason="Worker position not confirmed"
+     if not w or now()-w.seen>6500 or w.data.version~=VERSION or not w.data.trusted or w.data.sourceRepair or (not w.data.atHome and b.purpose~="return") then reason="Worker position not confirmed"
      else
       ok=true
       for id,other in pairs(workers) do
@@ -215,7 +215,7 @@ local function draw()
  local ids={}; for id,n in pairs(workers) do if n.data.farm==cfg.farm then ids[#ids+1]=id end end; table.sort(ids)
  for i,id in ipairs(ids) do
   local n=workers[id]; local d=n.data
-  line(9+i,d.name.." #"..id.." | "..(now()-n.seen<6500 and ("Fuel "..tostring(d.fuel).." | "..(d.trusted and (d.phase or "Ready") or "Rehome")) or "OFFLINE"),now()-n.seen<6500 and colors.lime or colors.orange)
+  line(9+i,d.name.." #"..id.." "..(d.workerRole or "unset").." | "..(now()-n.seen<6500 and ("Fuel "..tostring(d.fuel).." | "..(d.trusted and (d.phase or "Ready") or "Rehome")) or "OFFLINE"),now()-n.seen<6500 and colors.lime or colors.orange)
  end
  if #ids==0 then line(10,"Waiting for workers...",colors.lightGray) end
  line(h-4,(auto and "AUTO ON | " or "AUTO OFF | ")..autoNotice,auto and colors.lime or colors.yellow)
@@ -242,7 +242,7 @@ local function ui()
     print("Type UNLOCK to confirm.")
     if read()=="UNLOCK" and cfg.lock and cfg.lock.owner==owner and cfg.lock.token==token then
      local w=workers[owner]
-     if w and now()-w.seen<6500 and w.data.busy then print("Owner still busy; refused"); sleep(2)
+     if w and now()-w.seen<6500 and (w.data.busy or w.data.sourceRepair) then print("Owner busy/source repair; refused"); sleep(2)
      else cfg.lock=nil; save(); rednet.broadcast(status(),PROTO) end
     end
    elseif a==keys.t then
