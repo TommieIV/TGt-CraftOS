@@ -1,5 +1,5 @@
--- TGt CraftOS turtleworker v0.3.0 -- route teaching and moss cycle
-local VERSION, PROTO, PATH = "0.3.0", "tgt.bone.v1", ".turtleworker.cfg"
+-- TGt CraftOS turtleworker v0.4.0 -- route teaching and moss cycle
+local VERSION, PROTO, PATH = "0.4.0", "tgt.bone.v1", ".turtleworker.cfg"
 local args = {...}
 assert(turtle, "Requires a turtle")
 local roles = {"stone","coal","bone","output","corner1","corner2","source_top","neutral"}
@@ -125,13 +125,13 @@ local function move(action)
 end
 local function teach(role,side)
  if role=="home" then
-  recording=nil
+  cfg.parkedPlot=nil; recording=nil
   if cfg.home then return false,"Home exists; use REHOME" end
   pos.x,pos.y,pos.z,pos.h=0,0,0,0; cfg.home=true; cfg.trusted=true; save()
   return true,"Home saved"
  end
  if role=="rehome" then
-  recording=nil
+  cfg.parkedPlot=nil; recording=nil
   if not cfg.home then return false,"Teach home first" end
   pos.x,pos.y,pos.z,pos.h=0,0,0,0; cfg.trusted=true; save()
   return true,"At saved home"
@@ -182,7 +182,8 @@ local chestRoles={"output","stone","coal","bone"}
 local function flightHeight()
  local y=3
  for _,r in ipairs(chestRoles) do if cfg.points[r] then y=math.max(y,cfg.points[r].y+3) end end
- for _,r in ipairs({"corner1","corner2","source_top","neutral"}) do if cfg.points[r] then y=math.max(y,cfg.points[r].y) end end
+ for _,r in ipairs({"corner1","corner2","source_top"}) do if cfg.points[r] then y=math.max(y,cfg.points[r].y+1) end end
+ if cfg.points.neutral then y=math.max(y,cfg.points.neutral.y) end
  return y
 end
 local function airSteps(from,to)
@@ -229,8 +230,13 @@ local function copyChests(points)
  for r,q in pairs(validated) do cfg.points[r]=q; cfg.routes[r]=nil end
  save(); return true,"Copied MAIN chests"
 end
+local function plotSafe()
+ local a,b=cfg.points.corner1,cfg.points.corner2
+ return cfg.parkedPlot==true and cfg.trusted and not cfg.sourceWork and a and b and
+  pos.x>=math.min(a.x,b.x) and pos.x<=math.max(a.x,b.x) and pos.z>=math.min(a.z,b.z) and pos.z<=math.max(a.z,b.z) and pos.y<=a.y and pos.y>=a.y-2
+end
 local function tryRelease()
- if cfg.lease and atHome() and not job and not waiting and not cfg.sourceWork then
+ if cfg.lease and not cfg.sourceWork and ((cfg.lease.release and (atHome() or plotSafe())) or (atHome() and not job and not waiting)) then
   rednet.send(cfg.lease.controller,{v=1,kind="release",farm=cfg.farm,token=cfg.lease.token},PROTO)
  end
 end
@@ -251,7 +257,7 @@ local function requestJob(action,role)
  if not controller or now()-(controllerSeen or 0)>6500 then return false,"Farm controller offline" end
  if cfg.lease then
   if action=="return" and cfg.lease.controller==controller and controllerLock and controllerLock.owner==os.getComputerID() and controllerLock.token==cfg.lease.token then
-   job={action=action,role=role}; phase="Starting"; return true,"Returning home"
+   job={action=action,role=role,airRequired=true}; phase="Starting"; return true,"Returning home"
   end
   tryRelease(); return false,"Waiting for previous unlock"
  end
@@ -271,8 +277,8 @@ local function requestJob(action,role)
   if (math.abs(a.x-b.x)+1)*(math.abs(a.z-b.z)+1)>256 then return false,"Plot max 256 cells" end
  end
  local token=tostring(os.getComputerID())..":"..tostring(now())..":"..tostring(math.random(1,999999))
- waiting={action=action,role=role,controller=controller,token=token,at=now()}
- phase="Waiting lock"
+ waiting={action=action,role=role,controller=controller,token=token,at=now(),sent=now()}
+ phase="Waiting airspace"
  rednet.send(controller,{v=1,kind="lock_request",farm=cfg.farm,token=token,purpose=action},PROTO)
  return true,"Requesting traffic lock"
 end
@@ -280,7 +286,27 @@ local function checkStop()
  if critical then return end -- source restoration must finish before stopping
  if job and job.cancel then error("Stopped; return home",0) end
  if not controllerSeen or now()-controllerSeen>10000 then error("Controller lost; return home",0) end
- if not cfg.lease or not controllerLock or controllerLock.owner~=os.getComputerID() or controllerLock.token~=cfg.lease.token then error("Traffic lock lost; return home",0) end
+ if job and job.airRequired and (not cfg.lease or cfg.lease.release or not controllerLock or controllerLock.owner~=os.getComputerID() or controllerLock.token~=cfg.lease.token) then error("Airspace lock lost; return home",0) end
+end
+local function releasePlot()
+ cfg.parkedPlot=true; save()
+ assert(plotSafe(),"Plot entry not safe")
+ assert(cfg.lease,"Missing airspace lock")
+ cfg.lease.release=true; save()
+ job.airRequired=false; phase="Harvesting"
+ tryRelease()
+end
+local function acquireAir()
+ checkStop()
+ phase="Waiting airspace"
+ while cfg.lease do checkStop(); tryRelease(); sleep(0.2) end
+ local token=tostring(os.getComputerID())..":"..now()..":"..math.random(1,999999)
+ waiting={action="resume",controller=controller,token=token,at=now(),sent=now(),resume=true}
+ rednet.send(controller,{v=1,kind="lock_request",farm=cfg.farm,token=token,purpose="resume"},PROTO)
+ while waiting do checkStop(); sleep(0.2) end
+ assert(job.airRequired and cfg.lease and not cfg.lease.release,"Airspace request failed")
+ cfg.parkedPlot=nil; save()
+ checkStop()
 end
 local function step(action)
  checkStop()
@@ -504,6 +530,7 @@ local function grid(a,b)
 end
 local function runJob(j)
  if j.action=="return" then
+  cfg.parkedPlot=nil; save()
   assert(cfg.trusted,"Unknown position")
   local steps=airSteps(pos,home)
   refuel(cost(steps)+cfg.reserve)
@@ -572,12 +599,14 @@ local function runJob(j)
  assert(emptySlots()>=7,"Need 7 free slots for harvest")
  if main then moveTo(cfg.points.source_top,nil,"source_top"); regrowSource() end
  moveTo(a,nil,"corner1")
+ releasePlot()
  for i,cell in ipairs(cells) do
   checkStop()
   follow(direct(pos,cell))
   phase="Harvest "..i.."/"..#cells
   harvestCell(source)
  end
+ acquireAir()
  if countItems(harvestItems)>0 then moveTo(cfg.points.output,nil,"output"); unloadHere() end
  moveTo(home,nil,nil)
  assert(atHome(),"Return mismatch")
@@ -591,7 +620,7 @@ local function status()
   pos=clonePos(),points=cfg.points,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),reserve=cfg.reserve,
   distance=homeDistance(),coal=coal,used=used,notice=notice,atHome=atHome(),phase=phase,busy=job~=nil or waiting~=nil,
   routes=routeSummary(),recording=recording and recording.role,recorded=recording and #recording.steps or 0,
-  lastResult=lastResult,lease=cfg.lease~=nil,workerRole=cfg.workerRole or "unset",sourceRepair=cfg.sourceWork~=nil}
+  lastResult=lastResult,lease=cfg.lease~=nil,plotSafe=plotSafe() or false,airspace=job and job.airRequired or false,workerRole=cfg.workerRole or "unset",sourceRepair=cfg.sourceWork~=nil}
 end
 local function broadcast() rednet.broadcast(status(),PROTO) end
 local function execute(action,role,side,sender)
@@ -612,9 +641,10 @@ local function execute(action,role,side,sender)
   cfg.workerRole=role; save(); return true,"Role: "..role
  end
  if movement[action] or action=="teach" then
+  if controllerAuto then return false,"Disable AUTO before manual drive" end
   if controllerLock and controllerLock.owner~=os.getComputerID() and controllerSeen and now()-controllerSeen<6500 then return false,"Other turtle has traffic lock" end
  end
- if movement[action] then local ok,msg=move(action); tryRelease(); return ok,msg
+ if movement[action] then if cfg.parkedPlot then cfg.parkedPlot=nil; save() end; local ok,msg=move(action); tryRelease(); return ok,msg
  elseif action=="record" or action=="save_route" or action=="cancel_record" then return false,"Airspace navigation; no recording"
  elseif action=="test" or action=="cycle" or action=="return" then return requestJob(action,role)
  elseif action=="teach" then return teach(role,side)
@@ -675,7 +705,14 @@ while true do
  draw()
  local e,a,b,c=os.pullEvent()
  if e=="timer" and a==timer then
-  if waiting and now()-waiting.at>8000 then waiting=nil; phase="Idle"; notice="Traffic request timed out" end
+  if waiting then
+   if not controllerSeen or now()-controllerSeen>10000 then
+    waiting=nil; phase="Fault"; notice="Airspace controller lost"
+   elseif now()-waiting.sent>=1800 then
+    waiting.sent=now()
+    rednet.send(waiting.controller,{v=1,kind="lock_request",farm=cfg.farm,token=waiting.token,purpose=waiting.action},PROTO)
+   end
+  end
   tryRelease(); broadcast(); timer=os.startTimer(2)
  elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
   if b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO)
@@ -683,12 +720,17 @@ while true do
   elseif b.farm==cfg.farm and b.kind=="controller" and b.version==VERSION then
    if not controller or a==controller or now()-(controllerSeen or 0)>6500 then controller=a; controllerSeen=now(); controllerLock=b.lock; controllerAuto=b.auto end
   elseif b.farm==cfg.farm and b.kind=="lock_reply" and waiting and a==waiting.controller and b.token==waiting.token then
-   local w=waiting; waiting=nil
+   local w=waiting
    if b.ok then
+    waiting=nil
     cfg.lease={controller=a,token=b.token}; controllerLock={owner=os.getComputerID(),token=b.token}; save()
-    if w.cancel then phase="Idle"; notice="Cancelled"; tryRelease()
-    else job={action=w.action,role=w.role}; phase="Starting"; notice="Job accepted" end
-   else phase="Idle"; notice=b.message or "Traffic denied" end
+    if w.cancel or (w.resume and (not job or job.cancel)) then
+     if atHome() or plotSafe() then cfg.lease.release=true; save() end
+     phase="Idle"; notice="Cancelled"; tryRelease()
+    elseif w.resume then job.airRequired=true; phase="Leaving plot"; notice="Airspace granted"
+    else job={action=w.action,role=w.role,airRequired=true}; phase="Starting"; notice="Job accepted" end
+   elseif b.retry and not w.cancel then phase="Waiting airspace"; notice=b.message or "Airspace busy"
+   else waiting=nil; phase="Fault"; lastResult=b.message or "Traffic denied"; notice=lastResult end
   elseif b.farm==cfg.farm and b.kind=="released" and cfg.lease and a==cfg.lease.controller and b.token==cfg.lease.token then
    cfg.lease=nil; save()
   end
@@ -718,6 +760,7 @@ local function runner()
    local ok,err=pcall(runJob,j)
    if cfg.pending then cfg.trusted=false; cfg.pending=nil; save() end
    critical=false
+   if waiting and waiting.resume then waiting.cancel=true end
    lastResult=ok and "Done" or tostring(err):gsub("^.-:%d+: ","")
    notice=lastResult
    phase=ok and "Done" or "Fault"
