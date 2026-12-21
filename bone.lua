@@ -1,5 +1,5 @@
--- TGt CraftOS bone controller v0.2.1
-local VERSION,PROTO,PATH="0.2.1","tgt.bone.v1",".bone.cfg"
+-- TGt CraftOS bone controller v0.3.0
+local VERSION,PROTO,PATH="0.3.0","tgt.bone.v1",".bone.cfg"
 local args={...}
 local roles={"stone","coal","bone","output"}
 local names={stone="Stone",coal="Coal",bone="Bone meal",output="Harvest"}
@@ -71,6 +71,7 @@ assert(opened,"Wireless modem required on controller (in addition to inventory n
 local stocks,workers={},{}
 local auto,autoNotice,dispatch,nextRole,nextAt=false,"Auto off",nil,"main",0
 local serial=0
+local copyPending
 local function sendWorker(id,action)
  serial=serial+1
  local request="bone:"..os.getComputerID()..":"..os.epoch("utc")..":"..serial
@@ -79,7 +80,7 @@ local function sendWorker(id,action)
 end
 local function setAuto(action)
  if action=="auto_start" then
-  if cfg.lock or dispatch then return false,"Finish current job first" end
+  if cfg.lock or dispatch or copyPending then return false,"Finish current job first" end
   auto=true; autoNotice="Waiting for ready turtles"; nextRole="main"; nextAt=0; return true,autoNotice
  elseif action=="auto_off" then auto=false; autoNotice="Auto off - current job finishes"; return true,autoNotice
  elseif action=="stop_all" then
@@ -90,6 +91,33 @@ local function setAuto(action)
  return false,"Unknown action"
 end
 local function now() return os.epoch("utc") end
+local function rotate(x,z,delta)
+ for _=1,delta do x,z=z,-x end
+ return x,z
+end
+local function copyMap()
+ local main,helper,hid
+ if auto or dispatch or cfg.lock or copyPending then return nil,nil,"Auto off; finish jobs first" end
+ for id,w in pairs(workers) do
+  local d=w.data
+  if now()-w.seen>6500 or d.version~=VERSION or not d.atHome or not d.trusted or d.busy or d.lease or d.sourceRepair then return nil,nil,"Both turtles must be home" end
+  if d.workerRole=="main" then if main then return nil,nil,"One MAIN required" end; main=d
+  elseif d.workerRole=="helper" then if helper then return nil,nil,"One HELPER required" end; helper=d; hid=id end
+ end
+ if not main or not helper then return nil,nil,"MAIN and HELPER required" end
+ local a=main.points and main.points.neutral
+ local b=helper.points and helper.points.neutral
+ if not a or not b then return nil,nil,"Teach same neutral pose on both" end
+ local delta=(b.h-a.h)%4
+ local map={}
+ for _,r in ipairs(roles) do
+  local p=main.points[r]
+  if not p then return nil,nil,"Teach MAIN "..r end
+  local x,z=rotate(p.x-a.x,p.z-a.z,delta)
+  map[r]={x=b.x+x,y=b.y+p.y-a.y,z=b.z+z,h=(p.h+delta)%4,side=p.side,block=p.block}
+ end
+ return hid,map
+end
 local function scan()
  local nextStock={}
  for _,role in ipairs(roles) do
@@ -130,7 +158,7 @@ local function autoTick()
   end
   return
  end
- if not auto or cfg.lock or now()<nextAt then return end
+ if not auto or cfg.lock or copyPending or now()<nextAt then return end
  local assigned={}
  for id,w in pairs(workers) do
   local d=w.data
@@ -158,21 +186,41 @@ local function service()
  while true do
   local e,a,b,c=os.pullEvent()
   if e=="timer" and a==t then
-   scan(); autoTick(); rednet.broadcast(status(),PROTO)
+   scan()
+   if copyPending and now()-copyPending.at>8000 then
+    rednet.send(copyPending.sender,{v=1,kind="ack",farm=cfg.farm,request=copyPending.clientRequest,ok=false,message="Copy timed out; check helper"},PROTO)
+    copyPending=nil
+   end
+   autoTick(); rednet.broadcast(status(),PROTO)
    rednet.broadcast({v=1,kind="discover",farm=cfg.farm},PROTO)
    t=os.startTimer(2)
   elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
    if b.kind=="worker" and b.farm==cfg.farm and type(b.name)=="string" then workers[a]={data=b,seen=now()}
    elseif b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO)
    elseif b.kind=="farm_command" and b.farm==cfg.farm then
-    local ok,msg=setAuto(b.action)
-    rednet.send(a,{v=1,kind="ack",farm=cfg.farm,request=b.request,ok=ok,message=msg},PROTO); rednet.broadcast(status(),PROTO)
+    if b.action=="copy_chests" then
+     local id,map,why=copyMap()
+     if not id then rednet.send(a,{v=1,kind="ack",farm=cfg.farm,request=b.request,ok=false,message=why},PROTO)
+     else
+      serial=serial+1
+      local req="copy:"..os.getComputerID()..":"..now()..":"..serial
+      copyPending={id=id,request=req,sender=a,clientRequest=b.request,at=now()}
+      rednet.send(id,{v=1,kind="command",farm=cfg.farm,action="copy_chests",role=map,request=req},PROTO)
+     end
+    else
+     local ok,msg=setAuto(b.action)
+     rednet.send(a,{v=1,kind="ack",farm=cfg.farm,request=b.request,ok=ok,message=msg},PROTO)
+    end
+    rednet.broadcast(status(),PROTO)
+   elseif b.kind=="ack" and copyPending and a==copyPending.id and b.request==copyPending.request and b.farm==cfg.farm then
+    rednet.send(copyPending.sender,{v=1,kind="ack",farm=cfg.farm,request=copyPending.clientRequest,ok=b.ok,message=b.message},PROTO)
+    autoNotice=b.ok and "MAIN chest map copied" or tostring(b.message); copyPending=nil
    elseif b.kind=="ack" and dispatch and b.farm==cfg.farm and a==dispatch.id and b.request==dispatch.request then
     if not b.ok then dispatch.rejected=b.message or "Cycle rejected"; autoNotice=dispatch.rejected end
    elseif b.kind=="lock_request" and b.farm==cfg.farm and type(b.token)=="string" and #b.token<100 then
     local ok,reason=false,"Traffic lock held"
     if cfg.lock and cfg.lock.owner==a and cfg.lock.token==b.token then ok=true
-    elseif not cfg.lock then
+    elseif not cfg.lock and not copyPending then
      local w=workers[a]
      if not w or now()-w.seen>6500 or w.data.version~=VERSION or not w.data.trusted or w.data.sourceRepair or (not w.data.atHome and b.purpose~="return") then reason="Worker position not confirmed"
      else
