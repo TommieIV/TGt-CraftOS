@@ -1,5 +1,5 @@
--- TGt CraftOS Bone remote v0.1.0 (Pocket or PC)
-local VERSION,PROTO="0.1.0","tgt.bone.v1"
+-- TGt CraftOS Bone remote v0.2.0 (Pocket or PC)
+local VERSION,PROTO="0.2.0","tgt.bone.v1"
 local args={...}
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -12,7 +12,9 @@ local fixed=farm~=nil
 local workerIndex=1
 local page="farm"
 local roleIndex,sideIndex=1,1
-local roles={"home","rehome","stone","coal","bone","output","corner1","corner2"}
+local roles={"home","rehome","stone","coal","bone","output","corner1","corner2","source","source_top"}
+local routeRoles={"stone","coal","bone","output","corner1","corner2","source","source_top"}
+local routeIndex=1
 local sides={"front","top","bottom"}
 local stockRoles={{"Stone","stone"},{"Coal","coal"},{"Bone meal","bone"},{"Harvest","output"}}
 local headings={"F","R","B","L"}
@@ -48,7 +50,7 @@ local function nextWorker()
 end
 local function send(action,role,side)
  local n,id=current()
- if pending then notice="Waiting for reply"; return end
+ if pending and action~="stop" then notice="Waiting for reply"; return end
  if not online(n) then notice="Turtle offline"; return end
  if n.data.version~=VERSION then notice="Update turtleworker"; return end
  seq=seq+1
@@ -56,6 +58,14 @@ local function send(action,role,side)
  if rednet.send(id,{v=1,kind="command",farm=farm,action=action,role=role,side=side,request=request},PROTO) then
   pending={id=id,request=request,at=now()}; notice="Sent: "..action
  else notice="Send failed" end
+end
+local function farmCommand(action)
+ local ctl=controllers[farm or ""]
+ if not online(ctl) or ctl.data.version~=VERSION then notice="Controller offline/update"; return end
+ seq=seq+1
+ local request=tostring(os.getComputerID())..":"..now()..":"..seq
+ rednet.send(ctl.id,{v=1,kind="farm_command",farm=farm,action=action,request=request},PROTO)
+ pending={id=ctl.id,request=request,at=now()}; notice="Sent "..action
 end
 local function teach()
  local n,id=current()
@@ -70,6 +80,18 @@ local function teach()
  confirm=nil; send("teach",role,sides[sideIndex])
 end
 local function jog(action) confirm=nil; send(action) end
+local function startCycle()
+ local n,id=current()
+ if not online(n) then notice="Turtle offline"; return end
+ if not confirm or confirm.id~=id or confirm.role~="cycle" or now()-confirm.at>5000 then
+  confirm={id=id,role="cycle",at=now()}; notice="Confirm harvest cycle"; return
+ end
+ confirm=nil; send("cycle")
+end
+local function backPage()
+ if page=="route" then page="drive" elseif page=="drive" then page="farm" else page="exit" end
+ confirm=nil
+end
 local function draw()
  local w,h=term.getSize()
  local half=math.floor(w/2)
@@ -92,16 +114,20 @@ local function draw()
    local s=online(ctl) and ctl.data.stocks and ctl.data.stocks[r[2]]
    put(1,4+i,w," "..r[1]..": "..(s and s.ready and tostring(s.count) or "--"),colors.white,i%2==0 and colors.gray or colors.black)
   end
+  local enabled=online(ctl) and ctl.data.auto
+  btn(1,9,half,enabled and " AUTO OFF" or " START AUTO",function() farmCommand(enabled and "auto_off" or "auto_start") end,enabled and colors.green or colors.gray)
+  btn(half+1,9,w-half," STOP ALL",function() farmCommand("stop_all") end,colors.red)
   put(1,10,w," TURTLES",colors.white,colors.blue)
   if d then
    btn(1,11,w," "..d.name.." #"..id.." ("..workerIndex.."/"..num..")",nextWorker,online(n) and colors.green or colors.gray)
    put(1,12,w," Fuel "..tostring(d.fuel).." / "..tostring(d.limit))
-   put(1,13,w,d.trusted and " Calibrated" or " Teach home / rehome",d.trusted and colors.lime or colors.orange)
+   put(1,13,w,d.trusted and (" "..(d.phase or "Calibrated")) or " Teach home / rehome",d.trusted and colors.lime or colors.orange)
    btn(1,15,w," TEACH / DRIVE >",function() page="drive" end,colors.blue)
+   btn(1,16,w," ROUTES / HARVEST >",function() page="route" end,colors.blue)
   else put(1,11,w," Waiting for workers...")
   end
-  put(1,17,w,"N: next turtle  M: farm",colors.lightGray)
- else
+  put(1,17,w,online(ctl) and tostring(ctl.data.autoNotice or "") or "Controller offline",colors.lightGray)
+ elseif page=="drive" then
   btn(1,2,w," < "..(farm or "?").." | FARM",function() page="farm"; confirm=nil end,colors.blue)
   if d then
    btn(1,3,w," "..d.name.." #"..id.." ("..workerIndex.."/"..num..")",nextWorker,online(n) and colors.green or colors.gray)
@@ -126,13 +152,40 @@ local function draw()
    local points=d.points or {}
    local marks=""
    for _,r in ipairs({"stone","coal","bone","output"}) do marks=marks..r:sub(1,1):upper()..(points[r] and "+" or "-").." " end
-   put(1,16,w," "..marks.."H"..(d.home and "+" or "-"),colors.lightGray)
+   put(1,15,w," "..marks.."H"..(d.home and "+" or "-"),colors.lightGray)
+   btn(1,16,w," ROUTES / HARVEST >",function() page="route"; confirm=nil end,colors.blue)
    put(1,17,w," W/S A/D Up/Down",colors.lightGray)
+  else put(1,4,w," No turtle selected") end
+ elseif page=="route" then
+  btn(1,2,w," < "..(farm or "?").." | DRIVE",backPage,colors.blue)
+  if d then
+   btn(1,3,w," "..d.name.." #"..id.." ("..workerIndex.."/"..num..")",nextWorker,online(n) and colors.green or colors.gray)
+   put(1,4,w," "..(d.phase or "Idle").." | Fuel "..tostring(d.fuel))
+   local role=routeRoles[routeIndex]
+   local r=d.routes and d.routes[role]
+   btn(1,5,w," Route: "..role,function() routeIndex=routeIndex%#routeRoles+1; confirm=nil end,colors.blue)
+   put(1,6,w,d.recording and (" REC "..d.recording.." "..tostring(d.recorded)) or (r and ((r.custom and " Custom" or " Direct").." | "..r.cost.." fuel") or " Teach point first"),d.recording and colors.orange or colors.lightGray)
+   btn(1,7,half," Record",function() send("record",role) end,colors.blue)
+   btn(half+1,7,w-half," Save",function() send("save_route",role) end,colors.green)
+   btn(1,8,half," Forward",function() jog("forward") end)
+   btn(half+1,8,w-half," Back",function() jog("back") end)
+   btn(1,9,half," Turn L",function() jog("left") end)
+   btn(half+1,9,w-half," Turn R",function() jog("right") end)
+   btn(1,10,half," Up",function() jog("up") end)
+   btn(half+1,10,w-half," Down",function() jog("down") end)
+   btn(1,11,half," Test trip",function() send("test",role) end,colors.blue)
+   btn(half+1,11,w-half," Go home",function() send("return",role) end,colors.blue)
+   btn(1,12,half," Cancel rec",function() send("cancel_record") end)
+   btn(half+1,12,w-half," STOP",function() send("stop") end,colors.red)
+   btn(1,14,w,confirm and confirm.role=="cycle" and " CONFIRM HARVEST" or " RUN HARVEST CYCLE",startCycle,confirm and confirm.role=="cycle" and colors.orange or colors.green)
+   put(1,15,w,d.atHome and " At home" or " Away from home",d.atHome and colors.lime or colors.orange)
+   put(1,16,w," "..tostring(d.lastResult or ""),colors.lightGray)
+   put(1,17,w," R/V record/save G:test",colors.lightGray)
   else put(1,4,w," No turtle selected") end
  end
  put(1,h-2,w,notice,colors.yellow)
- put(1,h-1,w,pending and " Waiting for response..." or (page=="drive" and " T: point B: side Enter:save" or " Click turtle to switch"),colors.lightGray)
- btn(1,h,w,page=="drive" and " < BACK (Q)" or " EXIT (Q)",function() if page=="drive" then page="farm"; confirm=nil else page="exit" end end,colors.gray)
+ put(1,h-1,w,pending and " Waiting for response..." or (page=="drive" and " T: point B: side Enter:save" or page=="route" and " C: cycle  X: stop" or " Click turtle to switch"),colors.lightGray)
+ btn(1,h,w,page~="farm" and " < BACK (Q)" or " EXIT (Q)",backPage,colors.gray)
 end
 local moves={[keys.w]="forward",[keys.s]="back",[keys.a]="left",[keys.d]="right",[keys.up]="up",[keys.down]="down"}
 rednet.broadcast({v=1,kind="discover",farm=farm},PROTO)
@@ -146,7 +199,7 @@ while page~="exit" do
   rednet.broadcast({v=1,kind="discover",farm=fixed and farm or nil},PROTO); timer=os.startTimer(1)
  elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
   if type(b.farm)=="string" and (not fixed or b.farm==farm) then
-   if b.kind=="controller" and type(b.stocks)=="table" then controllers[b.farm]={data=b,seen=now()}; farms[b.farm]=true
+   if b.kind=="controller" and type(b.stocks)=="table" then controllers[b.farm]={data=b,seen=now(),id=a}; farms[b.farm]=true
    elseif b.kind=="worker" and type(b.name)=="string" then workers[a]={data=b,seen=now()}; farms[b.farm]=true
    elseif b.kind=="ack" and pending and a==pending.id and b.request==pending.request then
     pending=nil; notice=(b.ok and "" or "! ")..tostring(b.message or "Reply")
@@ -156,10 +209,22 @@ while page~="exit" do
  elseif e=="mouse_click" and a==1 then
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" and not b then
-  if a==keys.q then if page=="drive" then page="farm"; confirm=nil else page="exit" end
+  if a==keys.q then backPage()
   elseif a==keys.n then nextWorker()
   elseif a==keys.m then nextFarm()
   elseif page=="farm" and a==keys.enter and current() then page="drive"
+  elseif page=="farm" and a==keys.x then farmCommand("stop_all")
+  elseif page=="farm" and a==keys.c then local ctl=controllers[farm or ""]; farmCommand(ctl and ctl.data.auto and "auto_off" or "auto_start")
+  elseif page=="route" then
+   local role=routeRoles[routeIndex]
+   if moves[a] then jog(moves[a])
+   elseif a==keys.t then routeIndex=routeIndex%#routeRoles+1; confirm=nil
+   elseif a==keys.r then send("record",role)
+   elseif a==keys.v then send("save_route",role)
+   elseif a==keys.g then send("test",role)
+   elseif a==keys.h then send("return",role)
+   elseif a==keys.c then startCycle()
+   elseif a==keys.x then send("stop") end
   elseif page=="drive" then
    if moves[a] then jog(moves[a])
    elseif a==keys.t then roleIndex=roleIndex%#roles+1; confirm=nil
