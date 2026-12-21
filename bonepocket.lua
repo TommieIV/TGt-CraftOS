@@ -1,5 +1,5 @@
--- TGt CraftOS Bone remote v0.2.0 (Pocket or PC)
-local VERSION,PROTO="0.2.0","tgt.bone.v1"
+-- TGt CraftOS Bone remote v0.2.1 (Pocket or PC)
+local VERSION,PROTO="0.2.1","tgt.bone.v1"
 local args={...}
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -12,8 +12,8 @@ local fixed=farm~=nil
 local workerIndex=1
 local page="farm"
 local roleIndex,sideIndex=1,1
-local roles={"home","rehome","stone","coal","bone","output","corner1","corner2","source","source_top"}
-local routeRoles={"stone","coal","bone","output","corner1","corner2","source","source_top"}
+local roles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top"}
+local routeRoles={"stone","coal","bone","output","corner1","corner2","source_top"}
 local routeIndex=1
 local sides={"front","top","bottom"}
 local stockRoles={{"Stone","stone"},{"Coal","coal"},{"Bone meal","bone"},{"Harvest","output"}}
@@ -121,7 +121,9 @@ local function draw()
   if d then
    btn(1,11,w," "..d.name.." #"..id.." ("..workerIndex.."/"..num..")",nextWorker,online(n) and colors.green or colors.gray)
    put(1,12,w," Fuel "..tostring(d.fuel).." / "..tostring(d.limit))
-   put(1,13,w,d.trusted and (" "..(d.phase or "Calibrated")) or " Teach home / rehome",d.trusted and colors.lime or colors.orange)
+   put(1,13,w,d.sourceRepair and " SOURCE REPAIR REQUIRED" or d.trusted and (" "..(d.phase or "Calibrated")) or " Teach home / rehome",d.trusted and not d.sourceRepair and colors.lime or colors.orange)
+   btn(1,14,half," Set MAIN",function() send("set_role","main") end,d.workerRole=="main" and colors.green or colors.gray)
+   btn(half+1,14,w-half," Set HELPER",function() send("set_role","helper") end,d.workerRole=="helper" and colors.green or colors.gray)
    btn(1,15,w," TEACH / DRIVE >",function() page="drive" end,colors.blue)
    btn(1,16,w," ROUTES / HARVEST >",function() page="route" end,colors.blue)
   else put(1,11,w," Waiting for workers...")
@@ -177,7 +179,7 @@ local function draw()
    btn(half+1,11,w-half," Go home",function() send("return",role) end,colors.blue)
    btn(1,12,half," Cancel rec",function() send("cancel_record") end)
    btn(half+1,12,w-half," STOP",function() send("stop") end,colors.red)
-   btn(1,14,w,confirm and confirm.role=="cycle" and " CONFIRM HARVEST" or " RUN HARVEST CYCLE",startCycle,confirm and confirm.role=="cycle" and colors.orange or colors.green)
+   btn(1,14,w,confirm and confirm.role=="cycle" and " CONFIRM HARVEST" or (d.workerRole=="main" and " GROW + HARVEST" or " HARVEST ONLY"),startCycle,confirm and confirm.role=="cycle" and colors.orange or colors.green)
    put(1,15,w,d.atHome and " At home" or " Away from home",d.atHome and colors.lime or colors.orange)
    put(1,16,w," "..tostring(d.lastResult or ""),colors.lightGray)
    put(1,17,w," R/V record/save G:test",colors.lightGray)
