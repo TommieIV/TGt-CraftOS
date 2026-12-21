@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.6.0
+-- TGt CraftOS Pocket v0.6.1
 local function flightPanel()
 -- AIR pocket v0.1.8
 local protocol="tgt.air.v1"
@@ -87,6 +87,7 @@ end
 local hits={}
 local picker=false
 local openFlight=false
+local openBone=false
 local nodeOffset=0
 local function choose(i) index=i; page=1; selected=1; stockOffset=0; picker=false end
 local function draw()
@@ -114,10 +115,10 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.6.0",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.6.1",colors.white,colors.red)
  button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
  if picker or not n then
-  local count=math.max(1,h-7)
+  local count=math.max(1,h-8)
   nodeOffset=math.max(0,math.min(nodeOffset,#ids-count))
   for i=1,count do local j=i+nodeOffset; local node=nodes[ids[j]]
    if node then local online=now()-node.seen<=5
@@ -125,6 +126,7 @@ local function draw()
    end
   end
   if #ids==0 then card(4,"DISCOVERY",{"Searching for machines..."}) end
+  button(1,h-4,w," BONE | FARMS >",function() openBone=true end,colors.green)
   button(1,h-3,w," AIR-001 | FLIGHT >",function() openFlight=true end,colors.cyan)
   put(1,h-1,w,"Click node | Up/Down",colors.lightGray,colors.black)
  else
@@ -235,6 +237,11 @@ end
 rednet.broadcast({v=1,kind="discover"},protocol)
 local timer=os.startTimer(1)
 while true do
+ if openBone then
+  openBone=false; picker=true
+  if shell.resolveProgram("bonepocket") then shell.run("bonepocket"); notice="Bone panel closed" else notice="Install: tgt install bonepocket" end
+  rednet.broadcast({v=1,kind="discover"},protocol)
+ end
  if openFlight then openFlight=false; flightPanel(); picker=true; notice="Flight panel closed"; rednet.broadcast({v=1,kind="discover"},protocol) end
  draw()
  local e,a,b,c=os.pullEvent()
@@ -257,7 +264,8 @@ while true do
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"; local stone=n and n.data.device=="stone"
-  if a==keys.f and (picker or not n) then openFlight=true
+  if a==keys.b and (picker or not n) then openBone=true
+  elseif a==keys.f and (picker or not n) then openFlight=true
   elseif a==keys.q then break
   elseif a==keys.r and not b and n and not picker then
    if rebootConfirm and rebootConfirm.sender==n.sender and now()-rebootConfirm.time<5 then rebootConfirm=nil; send("reboot") else rebootConfirm={sender=n.sender,time=now()}; notice="R again to reboot" end
