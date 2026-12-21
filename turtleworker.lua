@@ -1,8 +1,8 @@
--- TGt CraftOS turtleworker v0.2.1 -- route teaching and moss cycle
-local VERSION, PROTO, PATH = "0.2.1", "tgt.bone.v1", ".turtleworker.cfg"
+-- TGt CraftOS turtleworker v0.3.0 -- route teaching and moss cycle
+local VERSION, PROTO, PATH = "0.3.0", "tgt.bone.v1", ".turtleworker.cfg"
 local args = {...}
 assert(turtle, "Requires a turtle")
-local roles = {"stone","coal","bone","output","corner1","corner2","source_top"}
+local roles = {"stone","coal","bone","output","corner1","corner2","source_top","neutral"}
 local directions = {"front","top","bottom"}
 local movement = {forward=true,back=true,left=true,right=true,up=true,down=true}
 local function readConfig()
@@ -141,7 +141,7 @@ local function teach(role,side)
  for _,r in ipairs(roles) do if r==role then valid=true end end
  if not valid then return false,"Unknown point" end
  local point=clonePos()
- if role~="corner1" and role~="corner2" and role~="source_top" then
+ if role~="corner1" and role~="corner2" and role~="source_top" and role~="neutral" then
   local method=({front="inspect",top="inspectUp",bottom="inspectDown"})[side]
   if not method then return false,"Invalid access side" end
   local ok,block=turtle[method]()
@@ -176,32 +176,58 @@ local function direct(from,to)
  return steps
 end
 local home={x=0,y=0,z=0,h=0}
+-- The flight layer is above home and chest standing points, and at
+-- least as high as the already-taught plot/source travel layer.
+local chestRoles={"output","stone","coal","bone"}
+local function flightHeight()
+ local y=3
+ for _,r in ipairs(chestRoles) do if cfg.points[r] then y=math.max(y,cfg.points[r].y+3) end end
+ for _,r in ipairs({"corner1","corner2","source_top","neutral"}) do if cfg.points[r] then y=math.max(y,cfg.points[r].y) end end
+ return y
+end
+local function airSteps(from,to)
+ if from.x==to.x and from.z==to.z then return direct(from,to) end
+ local y=math.max(flightHeight(),from.y,to.y)
+ local above={x=to.x,y=y,z=to.z,h=to.h}
+ local steps=direct(from,above)
+ for _,v in ipairs(direct(above,to)) do steps[#steps+1]=v end
+ return steps
+end
+local function chestPoint(role)
+ for _,r in ipairs(chestRoles) do if r==role then return cfg.points[r] end end
+end
+local function sameAisle(fromRole,toRole)
+ local a,b=chestPoint(fromRole),chestPoint(toRole)
+ if not a or not b or a.y~=b.y or a.h~=b.h or a.side~="front" or b.side~="front" then return false end
+ if a.h%2==0 then return a.z==b.z end
+ return a.x==b.x
+end
 local function route(role)
  local point=cfg.points[role]
  if not point then return nil end
- local saved=cfg.routes[role]
- if saved and same(saved.dest,point) and type(saved.steps)=="table" then return saved.steps end
- return direct(home,point)
+ return airSteps(home,point)
 end
 local function routeSummary()
  local r={}
  for _,role in ipairs(roles) do
   local steps=route(role)
-  if steps then r[role]={custom=cfg.routes[role]~=nil,cost=cost(steps)} end
+  if steps then r[role]={custom=false,cost=cost(steps)} end
  end
  return r
 end
-local function startRecord(role)
- if not atHome() then return false,"Return to home facing first" end
- if not cfg.points[role] then return false,"Teach destination first" end
- recording={role=role,steps={}}
- return true,"Recording "..role
-end
-local function saveRoute(role)
- if not recording or recording.role~=role then return false,"Start recording this route" end
- if not same(pos,cfg.points[role]) then return false,"Match taught position & facing" end
- cfg.routes[role]={dest=clonePos(),steps=recording.steps}; recording=nil; save()
- return true,"Route saved"
+local function copyChests(points)
+ if cfg.workerRole~="helper" or not atHome() or cfg.lease or cfg.sourceWork or controllerAuto then return false,"Helper must be idle at home" end
+ if type(points)~="table" then return false,"Invalid chest map" end
+ local validated={}
+ for _,r in ipairs(chestRoles) do
+  local q=points[r]
+  if type(q)~="table" or type(q.block)~="string" or (q.side~="front" and q.side~="top" and q.side~="bottom") then return false,"Invalid "..r.." point" end
+  for _,k in ipairs({"x","y","z","h"}) do if type(q[k])~="number" or q[k]~=math.floor(q[k]) or math.abs(q[k])>10000 then return false,"Invalid coordinates" end end
+  if q.h<0 or q.h>3 then return false,"Invalid heading" end
+  validated[r]={x=q.x,y=q.y,z=q.z,h=q.h,side=q.side,block=q.block}
+ end
+ for r,q in pairs(validated) do cfg.points[r]=q; cfg.routes[r]=nil end
+ save(); return true,"Copied MAIN chests"
 end
 local function tryRelease()
  if cfg.lease and atHome() and not job and not waiting and not cfg.sourceWork then
@@ -218,7 +244,8 @@ end
 local function requestJob(action,role)
  if cfg.sourceWork then return false,"Repair source and clear locally" end
  if action=="return" then
-  if not cfg.trusted or not same(pos,cfg.points[role]) or not route(role) then return false,"Match saved destination first" end
+  if not cfg.trusted then return false,"Position unknown; rehome" end
+  if atHome() then return true,"Already home" end
  else if not atHome() then return false,"Return to home facing first" end end
  if recording then return false,"Save/cancel recording first" end
  if not controller or now()-(controllerSeen or 0)>6500 then return false,"Farm controller offline" end
@@ -237,7 +264,9 @@ local function requestJob(action,role)
   if cfg.workerRole=="main" then
    if not cfg.points.bone then return false,"Teach bone chest first" end
    local c=sourceBlock()
-   if not c or c.y~=a.y-3 or not inside(a,b,c) then return false,"Teach source_top inside MAIN plot" end
+   if not c then return false,"Teach source_top first" end
+   if c.y~=a.y-3 then return false,"Source_top height must match corners" end
+   if not inside(a,b,c) then return false,"Source_top outside MAIN corners" end
   end
   if (math.abs(a.x-b.x)+1)*(math.abs(a.z-b.z)+1)>256 then return false,"Plot max 256 cells" end
  end
@@ -262,14 +291,34 @@ end
 local function follow(steps)
  for _,action in ipairs(steps) do step(action) end
 end
+local function moveTo(point,fromRole,toRole)
+ checkStop()
+ phase="To "..(toRole or "home")
+ if sameAisle(fromRole,toRole) and same(pos,cfg.points[fromRole]) then
+  -- Short chest-to-chest moves stay in the aisle; if blocked, climb over it.
+  for _,action in ipairs(direct(pos,point)) do
+   checkStop()
+   local ok=move(action)
+   if not ok then follow(airSteps(pos,point)); break end
+   sleep(0)
+  end
+ else follow(airSteps(pos,point)) end
+ assert(same(pos,point),"Navigation endpoint mismatch")
+end
+local function legCost(from,to,fromRole,toRole)
+ local n=cost(airSteps(from,to))
+ if sameAisle(fromRole,toRole) then
+  -- An aisle obstruction might force a climb after part of the aisle move.
+  n=n+cost(direct(from,to))
+ end
+ return n
+end
 local function travel(role,fn)
- assert(atHome(),"Start route from home")
- local steps=assert(route(role),"Missing route "..role)
- phase="To "..role; follow(steps)
- assert(same(pos,cfg.points[role]),"Route endpoint mismatch")
+ assert(atHome(),"Start from home")
+ moveTo(assert(cfg.points[role],"Missing point"),nil,role)
  if fn then fn() end
- phase="Return "..role; follow(reverse(steps))
- assert(atHome(),"Return endpoint mismatch")
+ moveTo(home,role,nil)
+ assert(atHome(),"Return mismatch")
 end
 local function countItems(allowed)
  local n=0; for i=1,16 do local item=turtle.getItemDetail(i); if item and allowed[item.name] then n=n+item.count end end; return n
@@ -298,39 +347,34 @@ local function chestMethods(role)
  assert(ok and block.name==p.block,"Taught chest changed: "..role)
  return turtle[suck],turtle[drop]
 end
-local function loadItems(role,allowed,target)
+local function loadHere(role,allowed,target)
  if countItems(allowed)>=target then return end
- travel(role,function()
-  phase="Load "..role
-  local suck,drop=chestMethods(role)
-  while countItems(allowed)<target do
-   checkStop()
-   local slot=nil
-   for i=1,16 do if turtle.getItemCount(i)==0 then slot=i; break end end
-   assert(slot,"No free inventory slot")
-   turtle.select(slot)
-   local need=math.min(64,target-countItems(allowed))
-   local ok,err=suck(need)
-   assert(ok,"Supply unavailable: "..role.." "..tostring(err))
-   local item=turtle.getItemDetail(slot)
-   if not item or not allowed[item.name] then
-    if item then drop() end
-    error("Wrong items in "..role.." chest",0)
-   end
+ phase="Load "..role
+ local suck,drop=chestMethods(role)
+ while countItems(allowed)<target do
+  checkStop()
+  local slot=nil
+  for i=1,16 do if turtle.getItemCount(i)==0 then slot=i; break end end
+  assert(slot,"No free inventory slot")
+  turtle.select(slot)
+  local need=math.min(64,target-countItems(allowed))
+  local ok,err=suck(need)
+  assert(ok,"Supply unavailable: "..role.." "..tostring(err))
+  local item=turtle.getItemDetail(slot)
+  if not item or not allowed[item.name] then
+   if item then drop() end
+   error("Wrong items in "..role.." chest",0)
   end
- end)
+ end
 end
-local function unload()
- if countItems(harvestItems)==0 then return end
- travel("output",function()
-  phase="Unload"
-  local _,drop=chestMethods("output")
-  for i=1,16 do
-   checkStop()
-   local item=turtle.getItemDetail(i)
-   if item and harvestItems[item.name] then turtle.select(i); local ok=drop(); assert(ok and turtle.getItemCount(i)==0,"Output full") end
-  end
- end)
+local function unloadHere()
+ phase="Unload"
+ local _,drop=chestMethods("output")
+ for i=1,16 do
+  checkStop()
+  local item=turtle.getItemDetail(i)
+  if item and harvestItems[item.name] then turtle.select(i); local ok=drop(); assert(ok and turtle.getItemCount(i)==0,"Output full") end
+ end
 end
 -- Travel plane is exactly three blocks above the soil. Only known moss growth
 -- may be removed in the two cells above the soil, never blocks on travel routes.
@@ -460,8 +504,8 @@ local function grid(a,b)
 end
 local function runJob(j)
  if j.action=="return" then
-  assert(same(pos,cfg.points[j.role]),"Not at destination")
-  local steps=reverse(assert(route(j.role),"No route"))
+  assert(cfg.trusted,"Unknown position")
+  local steps=airSteps(pos,home)
   refuel(cost(steps)+cfg.reserve)
   local f=turtle.getFuelLevel(); assert(f=="unlimited" or f>=cost(steps),"Not enough return fuel")
   phase="Returning home"; follow(steps); assert(atHome(),"Return mismatch"); return
@@ -476,40 +520,67 @@ local function runJob(j)
  local main=cfg.workerRole=="main"
  assert(main or cfg.workerRole=="helper","Select worker role")
  local cells=grid(a,b)
- local budget=cfg.reserve+6*#cells
- for _,role in ipairs({"stone","output","corner1","coal"}) do budget=budget+2*cost(route(role)) end
- budget=budget+2*cost(route("output"))
- if main then budget=budget+2*cost(route("bone"))+2*cost(route("source_top"))+8 end
- local f=turtle.getFuelLevel()
- if f~="unlimited" then
-  assert(budget<=turtle.getFuelLimit(),"Cycle exceeds fuel capacity")
-  refuel(budget)
-  if turtle.getFuelLevel()<budget then
-   assert(turtle.getFuelLevel()>=2*cost(route("coal")),"Not enough fuel to reach coal and return")
-   local need=math.ceil((budget-turtle.getFuelLevel()+2*cost(route("coal")))/80)
-   loadItems("coal",fuelItems,need); refuel(budget)
-   assert(turtle.getFuelLevel()>=budget,"Not enough coal for cycle")
+ local stoneNeeded=#cells+(main and 1 or 0)
+ local supplies={}
+ if countItems(harvestItems)>0 then supplies[#supplies+1]="output" end
+ if countItems(stoneItem)<stoneNeeded then supplies[#supplies+1]="stone" end
+ if main and countItems(boneItem)<1 then supplies[#supplies+1]="bone" end
+ local function budget()
+  local total=cfg.reserve+4*#cells+(#cells-1)
+  local prev,prevRole=home,nil
+  for _,r in ipairs(supplies) do
+   total=total+legCost(prev,cfg.points[r],prevRole,r); prev=cfg.points[r]; prevRole=r
   end
+  if #supplies>0 then total=total+legCost(prev,home,prevRole,nil) end
+  prev=home
+  if main then
+   total=total+cost(airSteps(prev,cfg.points.source_top))+8
+   prev=cfg.points.source_top
+  end
+  total=total+cost(airSteps(prev,a))+cost(airSteps(cells[#cells],cfg.points.output))+cost(airSteps(cfg.points.output,home))
+  return total
  end
- unload()
- loadItems("stone",stoneItem,#cells+(main and 1 or 0))
- if main then loadItems("bone",boneItem,1) end
- assert(emptySlots()>=7,"Need 7 free slots for harvest")
- if main then travel("source_top",regrowSource) end
- travel("corner1",function()
-  phase="Harvest"
-  local walked={}
-  for i,cell in ipairs(cells) do
-   checkStop()
-   local steps=direct(pos,cell)
-   follow(steps)
-   for _,stepName in ipairs(steps) do walked[#walked+1]=stepName end
-   phase="Harvest "..i.."/"..#cells
-   harvestCell(source)
+ local fuel=turtle.getFuelLevel()
+ local required=budget()
+ if fuel~="unlimited" then
+  refuel(required)
+  if turtle.getFuelLevel()<required then
+   table.insert(supplies,1,"coal"); required=budget()
+   assert(turtle.getFuelLevel()>=cost(airSteps(home,cfg.points.coal)),"Not enough fuel to reach coal")
   end
-  phase="Exit plot"; follow(reverse(walked))
- end)
- unload()
+  assert(required<=turtle.getFuelLimit(),"Cycle exceeds fuel capacity")
+ end
+ -- One supply visit. No intermediate return to home.
+ local prevRole=nil
+ for _,r in ipairs(supplies) do
+  moveTo(cfg.points[r],prevRole,r)
+  if r=="output" then unloadHere()
+  elseif r=="stone" then loadHere(r,stoneItem,stoneNeeded)
+  elseif r=="bone" then loadHere(r,boneItem,1)
+  elseif r=="coal" then
+   local target=required-cost(airSteps(home,cfg.points.coal))
+   refuel(target)
+   if turtle.getFuelLevel()<target then
+    local need=math.ceil((target-turtle.getFuelLevel())/80)
+    loadHere(r,fuelItems,need); refuel(target)
+   end
+   assert(turtle.getFuelLevel()>=target,"Not enough coal for cycle")
+  end
+  prevRole=r
+ end
+ if #supplies>0 then moveTo(home,prevRole,nil) end
+ assert(emptySlots()>=7,"Need 7 free slots for harvest")
+ if main then moveTo(cfg.points.source_top,nil,"source_top"); regrowSource() end
+ moveTo(a,nil,"corner1")
+ for i,cell in ipairs(cells) do
+  checkStop()
+  follow(direct(pos,cell))
+  phase="Harvest "..i.."/"..#cells
+  harvestCell(source)
+ end
+ if countItems(harvestItems)>0 then moveTo(cfg.points.output,nil,"output"); unloadHere() end
+ moveTo(home,nil,nil)
+ assert(atHome(),"Return mismatch")
 end
 
 local notice=cfg.sourceWork and "SOURCE REPAIR REQUIRED" or cfg.trusted and "Ready" or "Teach home / rehome"
@@ -523,7 +594,7 @@ local function status()
   lastResult=lastResult,lease=cfg.lease~=nil,workerRole=cfg.workerRole or "unset",sourceRepair=cfg.sourceWork~=nil}
 end
 local function broadcast() rednet.broadcast(status(),PROTO) end
-local function execute(action,role,side)
+local function execute(action,role,side,sender)
  if action=="stop" then
   if job then job.cancel=true end
   if waiting then waiting.cancel=true end
@@ -531,6 +602,10 @@ local function execute(action,role,side)
   return true,"Stop requested"
  end
  if job or waiting then return false,"Worker busy; STOP first" end
+ if action=="copy_chests" then
+  if sender~=controller or not controllerSeen or now()-controllerSeen>6500 then return false,"Controller not verified" end
+  return copyChests(role)
+ end
  if action=="set_role" then
   if not atHome() or cfg.lease or cfg.sourceWork or recording or controllerAuto then return false,"Auto off; worker at home required" end
   if role~="main" and role~="helper" then return false,"Invalid role" end
@@ -540,9 +615,7 @@ local function execute(action,role,side)
   if controllerLock and controllerLock.owner~=os.getComputerID() and controllerSeen and now()-controllerSeen<6500 then return false,"Other turtle has traffic lock" end
  end
  if movement[action] then local ok,msg=move(action); tryRelease(); return ok,msg
- elseif action=="record" then return startRecord(role)
- elseif action=="save_route" then return saveRoute(role)
- elseif action=="cancel_record" then recording=nil; return true,"Recording cancelled"
+ elseif action=="record" or action=="save_route" or action=="cancel_record" then return false,"Airspace navigation; no recording"
  elseif action=="test" or action=="cycle" or action=="return" then return requestJob(action,role)
  elseif action=="teach" then return teach(role,side)
  elseif action=="refuel" then return refuel()
@@ -556,7 +629,7 @@ local function reply(sender,m)
  local key=tostring(sender)..":"..m.request
  local ack=recent[key]
  if not ack then
-  local ran,ok,msg=pcall(execute,m.action,m.role,m.side)
+  local ran,ok,msg=pcall(execute,m.action,m.role,m.side,sender)
   if not ran then if cfg.pending then cfg.trusted=false; cfg.pending=nil; save() end; msg=tostring(ok); ok=false end
   notice=tostring(msg)
   ack={v=1,kind="ack",farm=cfg.farm,request=m.request,ok=ok==true,message=notice}
@@ -567,7 +640,7 @@ local function reply(sender,m)
 end
 local roleIndex,sideIndex=1,1
 local localConfirm
-local teachRoles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top"}
+local teachRoles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top","neutral"}
 local function draw()
  term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear()
  local w,h=term.getSize()
@@ -587,7 +660,7 @@ local function draw()
  line(8," X: stop  Q: quit | "..phase)
  line(9," T: point "..teachRoles[roleIndex],colors.white,colors.blue)
  line(10," B: side "..directions[sideIndex])
- line(11," Enter: point  R: record  V: save")
+ line(11," Enter: save point | Airspace")
  line(12," G:test H:home C:cycle F:fuel")
  line(13,notice,colors.yellow)
 end
@@ -630,8 +703,6 @@ while true do
    if (role=="home" or role=="rehome") and (not localConfirm or os.epoch("utc")-localConfirm>5000) then
     localConfirm=os.epoch("utc"); notice="At home? Enter again"
    else localConfirm=nil; localCommand("teach",role,directions[sideIndex]) end
-  elseif a==keys.r then localCommand("record",teachRoles[roleIndex])
-  elseif a==keys.v then localCommand("save_route",teachRoles[roleIndex])
   elseif a==keys.g then localCommand("test",teachRoles[roleIndex])
   elseif a==keys.h then localCommand("return",teachRoles[roleIndex])
   elseif a==keys.c then localCommand("cycle")
