@@ -1,5 +1,5 @@
--- TGt CraftOS Bone remote v0.2.1 (Pocket or PC)
-local VERSION,PROTO="0.2.1","tgt.bone.v1"
+-- TGt CraftOS Bone remote v0.3.0 (Pocket or PC)
+local VERSION,PROTO="0.3.0","tgt.bone.v1"
 local args={...}
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -12,8 +12,8 @@ local fixed=farm~=nil
 local workerIndex=1
 local page="farm"
 local roleIndex,sideIndex=1,1
-local roles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top"}
-local routeRoles={"stone","coal","bone","output","corner1","corner2","source_top"}
+local roles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top","neutral"}
+local routeRoles={"stone","coal","bone","output","corner1","corner2","source_top","neutral"}
 local routeIndex=1
 local sides={"front","top","bottom"}
 local stockRoles={{"Stone","stone"},{"Coal","coal"},{"Bone meal","bone"},{"Harvest","output"}}
@@ -125,7 +125,7 @@ local function draw()
    btn(1,14,half," Set MAIN",function() send("set_role","main") end,d.workerRole=="main" and colors.green or colors.gray)
    btn(half+1,14,w-half," Set HELPER",function() send("set_role","helper") end,d.workerRole=="helper" and colors.green or colors.gray)
    btn(1,15,w," TEACH / DRIVE >",function() page="drive" end,colors.blue)
-   btn(1,16,w," ROUTES / HARVEST >",function() page="route" end,colors.blue)
+   btn(1,16,w," AIRSPACE / HARVEST >",function() page="route" end,colors.blue)
   else put(1,11,w," Waiting for workers...")
   end
   put(1,17,w,online(ctl) and tostring(ctl.data.autoNotice or "") or "Controller offline",colors.lightGray)
@@ -155,7 +155,7 @@ local function draw()
    local marks=""
    for _,r in ipairs({"stone","coal","bone","output"}) do marks=marks..r:sub(1,1):upper()..(points[r] and "+" or "-").." " end
    put(1,15,w," "..marks.."H"..(d.home and "+" or "-"),colors.lightGray)
-   btn(1,16,w," ROUTES / HARVEST >",function() page="route"; confirm=nil end,colors.blue)
+   btn(1,16,w," AIRSPACE / HARVEST >",function() page="route"; confirm=nil end,colors.blue)
    put(1,17,w," W/S A/D Up/Down",colors.lightGray)
   else put(1,4,w," No turtle selected") end
  elseif page=="route" then
@@ -165,10 +165,9 @@ local function draw()
    put(1,4,w," "..(d.phase or "Idle").." | Fuel "..tostring(d.fuel))
    local role=routeRoles[routeIndex]
    local r=d.routes and d.routes[role]
-   btn(1,5,w," Route: "..role,function() routeIndex=routeIndex%#routeRoles+1; confirm=nil end,colors.blue)
-   put(1,6,w,d.recording and (" REC "..d.recording.." "..tostring(d.recorded)) or (r and ((r.custom and " Custom" or " Direct").." | "..r.cost.." fuel") or " Teach point first"),d.recording and colors.orange or colors.lightGray)
-   btn(1,7,half," Record",function() send("record",role) end,colors.blue)
-   btn(half+1,7,w-half," Save",function() send("save_route",role) end,colors.green)
+   btn(1,5,w," Target: "..role,function() routeIndex=routeIndex%#routeRoles+1; confirm=nil end,colors.blue)
+   put(1,6,w,r and (" Airspace | "..r.cost.." fuel") or " Teach point first",colors.lightGray)
+   btn(1,7,w," COPY MAIN CHESTS",function() farmCommand("copy_chests") end,colors.blue)
    btn(1,8,half," Forward",function() jog("forward") end)
    btn(half+1,8,w-half," Back",function() jog("back") end)
    btn(1,9,half," Turn L",function() jog("left") end)
@@ -177,12 +176,11 @@ local function draw()
    btn(half+1,10,w-half," Down",function() jog("down") end)
    btn(1,11,half," Test trip",function() send("test",role) end,colors.blue)
    btn(half+1,11,w-half," Go home",function() send("return",role) end,colors.blue)
-   btn(1,12,half," Cancel rec",function() send("cancel_record") end)
-   btn(half+1,12,w-half," STOP",function() send("stop") end,colors.red)
+   btn(1,12,w," STOP",function() send("stop") end,colors.red)
    btn(1,14,w,confirm and confirm.role=="cycle" and " CONFIRM HARVEST" or (d.workerRole=="main" and " GROW + HARVEST" or " HARVEST ONLY"),startCycle,confirm and confirm.role=="cycle" and colors.orange or colors.green)
    put(1,15,w,d.atHome and " At home" or " Away from home",d.atHome and colors.lime or colors.orange)
    put(1,16,w," "..tostring(d.lastResult or ""),colors.lightGray)
-   put(1,17,w," R/V record/save G:test",colors.lightGray)
+   put(1,17,w," G:test H:home",colors.lightGray)
   else put(1,4,w," No turtle selected") end
  end
  put(1,h-2,w,notice,colors.yellow)
@@ -221,8 +219,6 @@ while page~="exit" do
    local role=routeRoles[routeIndex]
    if moves[a] then jog(moves[a])
    elseif a==keys.t then routeIndex=routeIndex%#routeRoles+1; confirm=nil
-   elseif a==keys.r then send("record",role)
-   elseif a==keys.v then send("save_route",role)
    elseif a==keys.g then send("test",role)
    elseif a==keys.h then send("return",role)
    elseif a==keys.c then startCycle()
