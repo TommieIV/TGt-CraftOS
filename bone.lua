@@ -1,5 +1,5 @@
--- TGt CraftOS bone controller v0.1.0
-local VERSION,PROTO,PATH="0.1.0","tgt.bone.v1",".bone.cfg"
+-- TGt CraftOS bone controller v0.2.0
+local VERSION,PROTO,PATH="0.2.0","tgt.bone.v1",".bone.cfg"
 local args={...}
 local roles={"stone","coal","bone","output"}
 local names={stone="Stone",coal="Coal",bone="Bone meal",output="Harvest"}
@@ -30,6 +30,7 @@ local function inventories()
  table.sort(result); return result
 end
 local function setup()
+ if cfg.lock then print("Clear traffic lock before config"); sleep(2); return end
  term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); term.setCursorPos(1,1)
  print("TGt | BONE setup")
  write("Farm ["..cfg.farm.."]: "); local s=read()
@@ -68,6 +69,26 @@ for _,n in ipairs(peripheral.getNames()) do
 end
 assert(opened,"Wireless modem required on controller (in addition to inventory network)")
 local stocks,workers={},{}
+local auto,autoNotice,dispatch,lastWorker,nextAt=false,"Auto off",nil,nil,0
+local serial=0
+local function sendWorker(id,action)
+ serial=serial+1
+ local request="bone:"..os.getComputerID()..":"..os.epoch("utc")..":"..serial
+ rednet.send(id,{v=1,kind="command",farm=cfg.farm,action=action,request=request},PROTO)
+ return request
+end
+local function setAuto(action)
+ if action=="auto_start" then
+  if cfg.lock or dispatch then return false,"Finish current job first" end
+  auto=true; autoNotice="Waiting for ready turtles"; nextAt=0; return true,autoNotice
+ elseif action=="auto_off" then auto=false; autoNotice="Auto off - current job finishes"; return true,autoNotice
+ elseif action=="stop_all" then
+  auto=false; autoNotice="Stop requested"; dispatch=nil
+  for id in pairs(workers) do sendWorker(id,"stop") end
+  return true,autoNotice
+ end
+ return false,"Unknown action"
+end
 local function now() return os.epoch("utc") end
 local function scan()
  local nextStock={}
@@ -91,8 +112,43 @@ local function scan()
  end
  stocks=nextStock
 end
+local function autoTick()
+ if dispatch then
+  local d=dispatch; local w=workers[d.id]
+  if not w or now()-w.seen>6500 then
+   auto=false; autoNotice="Worker link lost"; dispatch=nil; sendWorker(d.id,"stop"); return
+  end
+  if w.data.busy then d.seenBusy=true end
+  if d.rejected or (d.seenBusy and not w.data.busy and w.data.phase=="Fault") then
+   auto=false; autoNotice=d.rejected or (w.data.lastResult~="" and w.data.lastResult) or "Worker rejected cycle"; dispatch=nil; return
+  end
+  if d.seenBusy and not w.data.busy and w.data.phase=="Done" and not cfg.lock then
+   lastWorker=d.id; dispatch=nil; nextAt=now()+5000; autoNotice=auto and "Next cycle in 5s" or "Auto off"; return
+  end
+  if not d.seenBusy and now()-d.at>12000 then
+   auto=false; autoNotice="Cycle did not start"; dispatch=nil; sendWorker(d.id,"stop")
+  end
+  return
+ end
+ if not auto or cfg.lock or now()<nextAt then return end
+ local ids={}
+ for id,w in pairs(workers) do
+  local d=w.data
+  if now()-w.seen>6500 or d.version~=VERSION or not d.atHome or d.busy or d.recording or d.lease then autoNotice="Waiting for both at home"; return end
+  if not d.points then autoNotice="Teach turtle points"; return end
+  for _,r in ipairs({"stone","coal","bone","output","corner1","corner2","source"}) do if not d.points[r] then autoNotice="Teach "..r.." on "..d.name; return end end
+  ids[#ids+1]=id
+ end
+ if #ids<2 then autoNotice="Waiting for two turtles"; return end
+ table.sort(ids)
+ local index=0
+ for i,id in ipairs(ids) do if id==lastWorker then index=i end end
+ local id=ids[index%#ids+1]
+ local request=sendWorker(id,"cycle")
+ dispatch={id=id,request=request,at=now()}; autoNotice="Starting "..workers[id].data.name
+end
 local function status()
- return {v=1,kind="controller",version=VERSION,farm=cfg.farm,stocks=stocks}
+ return {v=1,kind="controller",version=VERSION,farm=cfg.farm,stocks=stocks,lock=cfg.lock,auto=auto,autoNotice=autoNotice}
 end
 local function service()
  scan()
@@ -102,12 +158,40 @@ local function service()
  while true do
   local e,a,b,c=os.pullEvent()
   if e=="timer" and a==t then
-   scan(); rednet.broadcast(status(),PROTO)
+   scan(); autoTick(); rednet.broadcast(status(),PROTO)
    rednet.broadcast({v=1,kind="discover",farm=cfg.farm},PROTO)
    t=os.startTimer(2)
   elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
    if b.kind=="worker" and b.farm==cfg.farm and type(b.name)=="string" then workers[a]={data=b,seen=now()}
-   elseif b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO) end
+   elseif b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO)
+   elseif b.kind=="farm_command" and b.farm==cfg.farm then
+    local ok,msg=setAuto(b.action)
+    rednet.send(a,{v=1,kind="ack",farm=cfg.farm,request=b.request,ok=ok,message=msg},PROTO); rednet.broadcast(status(),PROTO)
+   elseif b.kind=="ack" and dispatch and b.farm==cfg.farm and a==dispatch.id and b.request==dispatch.request then
+    if not b.ok then dispatch.rejected=b.message or "Cycle rejected"; autoNotice=dispatch.rejected end
+   elseif b.kind=="lock_request" and b.farm==cfg.farm and type(b.token)=="string" and #b.token<100 then
+    local ok,reason=false,"Traffic lock held"
+    if cfg.lock and cfg.lock.owner==a and cfg.lock.token==b.token then ok=true
+    elseif not cfg.lock then
+     local w=workers[a]
+     if not w or now()-w.seen>6500 or w.data.version~=VERSION or not w.data.trusted or (not w.data.atHome and b.purpose~="return") then reason="Worker position not confirmed"
+     else
+      ok=true
+      for id,other in pairs(workers) do
+       if id~=a and (other.data.version~=VERSION or not other.data.atHome or now()-other.seen>6500) then ok=false; reason="Other turtle not confirmed home"; break end
+      end
+      if ok then cfg.lock={owner=a,token=b.token}; save() end
+     end
+    end
+    rednet.send(a,{v=1,kind="lock_reply",farm=cfg.farm,token=b.token,ok=ok,message=reason},PROTO)
+    rednet.broadcast(status(),PROTO)
+   elseif b.kind=="release" and b.farm==cfg.farm and type(b.token)=="string" then
+    if cfg.lock and cfg.lock.owner==a and cfg.lock.token==b.token then cfg.lock=nil; save() end
+    if not cfg.lock or cfg.lock.owner~=a or cfg.lock.token~=b.token then
+     rednet.send(a,{v=1,kind="released",farm=cfg.farm,token=b.token},PROTO)
+    end
+    rednet.broadcast(status(),PROTO)
+   end
   end
  end
 end
@@ -119,22 +203,25 @@ local function draw()
   term.setCursorPos(1,y); term.setTextColor(fg or colors.white); term.setBackgroundColor(bg or colors.black)
   term.write((s..string.rep(" ",w)):sub(1,w))
  end
- line(1," TGt | BONE "..cfg.farm.."  PHASE 1",colors.white,colors.red)
+ line(1," TGt | BONE "..cfg.farm.."  PHASE 2",colors.white,colors.red)
  line(3,"INVENTORIES",colors.white,colors.blue)
  for i,r in ipairs(roles) do
   local s=stocks[r]
   local info=s and s.ready and (s.count.." items | "..s.used.."/"..s.slots.." slots") or (cfg.bindings[r] and "OFFLINE" or "Unmapped")
   line(3+i,names[r]..": "..info,s and s.ready and colors.lime or colors.orange)
  end
+ line(8,cfg.lock and ("Traffic lock: #"..cfg.lock.owner) or "Traffic: clear",cfg.lock and colors.orange or colors.lime)
  line(9,"TURTLES",colors.white,colors.blue)
  local ids={}; for id,n in pairs(workers) do if n.data.farm==cfg.farm then ids[#ids+1]=id end end; table.sort(ids)
  for i,id in ipairs(ids) do
   local n=workers[id]; local d=n.data
-  line(9+i,d.name.." #"..id.." | "..(now()-n.seen<6500 and ("Fuel "..tostring(d.fuel).." | "..(d.trusted and "Ready" or "Rehome")) or "OFFLINE"),now()-n.seen<6500 and colors.lime or colors.orange)
+  line(9+i,d.name.." #"..id.." | "..(now()-n.seen<6500 and ("Fuel "..tostring(d.fuel).." | "..(d.trusted and (d.phase or "Ready") or "Rehome")) or "OFFLINE"),now()-n.seen<6500 and colors.lime or colors.orange)
  end
  if #ids==0 then line(10,"Waiting for workers...",colors.lightGray) end
+ line(h-4,(auto and "AUTO ON | " or "AUTO OFF | ")..autoNotice,auto and colors.lime or colors.yellow)
+ line(h-3,"A: auto toggle   X: STOP ALL")
  line(h-2,"C: inventory config  T: turtle remote")
- line(h-1,"Q: quit  |  No harvesting enabled",colors.lightGray)
+ line(h-1,"Q: quit | U: clear stuck lock",colors.lightGray)
 end
 local function ui()
  local t=os.startTimer(1)
@@ -143,8 +230,21 @@ local function ui()
   local e,a,b=os.pullEvent()
   if e=="timer" and a==t then t=os.startTimer(1)
   elseif e=="key" and not b then
-   if a==keys.q then return
-   elseif a==keys.c then setup(); workers={}; scan()
+   if a==keys.q then setAuto("auto_off"); return
+   elseif a==keys.a then setAuto(auto and "auto_off" or "auto_start")
+   elseif a==keys.x then setAuto("stop_all")
+   elseif a==keys.c then if auto or dispatch then print("Disable auto and wait for cycle"); sleep(2) else setup(); if not cfg.lock then workers={}; scan() end end
+   elseif a==keys.u and cfg.lock then
+    local owner=cfg.lock.owner
+    local token=cfg.lock.token
+    term.clear(); term.setCursorPos(1,1)
+    print("Only unlock when BOTH turtles are stopped at home.")
+    print("Type UNLOCK to confirm.")
+    if read()=="UNLOCK" and cfg.lock and cfg.lock.owner==owner and cfg.lock.token==token then
+     local w=workers[owner]
+     if w and now()-w.seen<6500 and w.data.busy then print("Owner still busy; refused"); sleep(2)
+     else cfg.lock=nil; save(); rednet.broadcast(status(),PROTO) end
+    end
    elseif a==keys.t then
     if shell.resolveProgram("bonepocket") then shell.run("bonepocket",cfg.farm)
     else print("Install: tgt install bonepocket"); sleep(2) end
