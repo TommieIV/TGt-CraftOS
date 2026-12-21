@@ -1,8 +1,8 @@
--- TGt CraftOS turtleworker v0.2.0 -- route teaching and moss cycle
-local VERSION, PROTO, PATH = "0.2.0", "tgt.bone.v1", ".turtleworker.cfg"
+-- TGt CraftOS turtleworker v0.2.1 -- route teaching and moss cycle
+local VERSION, PROTO, PATH = "0.2.1", "tgt.bone.v1", ".turtleworker.cfg"
 local args = {...}
 assert(turtle, "Requires a turtle")
-local roles = {"stone","coal","bone","output","corner1","corner2","source","source_top"}
+local roles = {"stone","coal","bone","output","corner1","corner2","source_top"}
 local directions = {"front","top","bottom"}
 local movement = {forward=true,back=true,left=true,right=true,up=true,down=true}
 local function readConfig()
@@ -42,11 +42,22 @@ if args[1]=="setup" or not cfg then
  if not cfg then cfg={farm=farm,name=name,points={},pos={x=0,y=0,z=0,h=0},trusted=false,reserve=100} end
  assert(not cfg.lease or cfg.farm==farm,"Return home and release traffic lock before changing farm")
  cfg.farm=farm; cfg.name=name
+ write("Role main/helper ["..(cfg.workerRole or "unset").."]: ")
+ local workerRole=read():lower()
+ if workerRole~="" then assert(workerRole=="main" or workerRole=="helper","Use main or helper"); cfg.workerRole=workerRole end
  write("Fuel reserve ["..(cfg.reserve or 100).."]: ")
  local s=read(); if s~="" then local n=tonumber(s); assert(n and n>=0 and n<=10000 and n==math.floor(n),"Invalid reserve"); cfg.reserve=n end
  save()
 end
+if args[1]=="repair" then
+ assert(cfg.sourceWork,"No unfinished source work")
+ assert(not cfg.pending and not fs.exists(PATH..".tmp") and cfg.trusted and cfg.home and cfg.pos.x==0 and cfg.pos.y==0 and cfg.pos.z==0 and cfg.pos.h==0,"Rehome physically first")
+ print("Verify permanent moss and lower block are restored. Type REPAIRED.")
+ if read()~="REPAIRED" then return end
+ cfg.sourceWork=nil; save()
+end
 if args[1]=="reset" then
+ assert(not cfg.sourceWork,"Repair the source before resetting")
  assert(not cfg.lease,"Return home and release traffic lock before reset")
  print("Clear taught points and home? Type RESET")
  if read()~="RESET" then print("Cancelled"); return end
@@ -61,7 +72,8 @@ assert(opened,"Wireless modem required")
 cfg.routes=cfg.routes or {}
 local pos=cfg.pos
 local recording,job,waiting
-local controller,controllerSeen,controllerLock
+local critical=false
+local controller,controllerSeen,controllerLock,controllerAuto
 local lastResult=""
 local phase="Idle"
 local function now() return os.epoch("utc") end
@@ -130,12 +142,10 @@ local function teach(role,side)
  if not valid then return false,"Unknown point" end
  local point=clonePos()
  if role~="corner1" and role~="corner2" and role~="source_top" then
-  if role=="source" and side~="front" and side~="top" then return false,"Source: face side or from below" end
   local method=({front="inspect",top="inspectUp",bottom="inspectDown"})[side]
   if not method then return false,"Invalid access side" end
   local ok,block=turtle[method]()
   if not ok then return false,"No block on "..side end
-  if role=="source" and block.name~="minecraft:moss_block" then return false,"Source must be moss" end
   point.side=side; point.block=block.name
  end
  if not same(cfg.points[role],point) then cfg.routes[role]=nil end
@@ -194,23 +204,19 @@ local function saveRoute(role)
  return true,"Route saved"
 end
 local function tryRelease()
- if cfg.lease and atHome() and not job and not waiting then
+ if cfg.lease and atHome() and not job and not waiting and not cfg.sourceWork then
   rednet.send(cfg.lease.controller,{v=1,kind="release",farm=cfg.farm,token=cfg.lease.token},PROTO)
  end
 end
 local function sourceBlock()
- local p=cfg.points.source
- if not p then return end
- if p.side=="top" then return {x=p.x,y=p.y+1,z=p.z} end
- if p.side=="front" then
-  local dx={0,1,0,-1}; local dz={1,0,-1,0}
-  return {x=p.x+dx[p.h+1],y=p.y,z=p.z+dz[p.h+1]}
- end
+ local p=cfg.points.source_top
+ if cfg.workerRole=="main" and p then return {x=p.x,y=p.y-3,z=p.z} end
 end
 local function inside(a,b,c)
  return c.x>=math.min(a.x,b.x) and c.x<=math.max(a.x,b.x) and c.z>=math.min(a.z,b.z) and c.z<=math.max(a.z,b.z)
 end
 local function requestJob(action,role)
+ if cfg.sourceWork then return false,"Repair source and clear locally" end
  if action=="return" then
   if not cfg.trusted or not same(pos,cfg.points[role]) or not route(role) then return false,"Match saved destination first" end
  else if not atHome() then return false,"Return to home facing first" end end
@@ -224,14 +230,14 @@ local function requestJob(action,role)
  end
  if action=="test" and not route(role) then return false,"Teach destination first" end
  if action=="cycle" then
-  for _,r in ipairs({"stone","coal","bone","output","corner1","corner2","source"}) do if not cfg.points[r] then return false,"Teach "..r.." first" end end
-  local a,b,c=cfg.points.corner1,cfg.points.corner2,sourceBlock()
-  if not c then return false,"Teach source from side/below" end
-  if a.y~=b.y or a.y~=c.y+3 then return false,"Corners 3 above moss soil" end
-  if cfg.points.source.side=="front" and inside(a,b,cfg.points.source) then return false,"Source access inside plot; use below/edge" end
-  if not inside(a,b,c) then
-   local t=cfg.points.source_top
-   if not t or t.x~=c.x or t.z~=c.z or t.y~=a.y then return false,"Teach source_top over moss" end
+  if cfg.workerRole~="main" and cfg.workerRole~="helper" then return false,"Choose MAIN or HELPER" end
+  for _,r in ipairs({"stone","coal","output","corner1","corner2"}) do if not cfg.points[r] then return false,"Teach "..r.." first" end end
+  local a,b=cfg.points.corner1,cfg.points.corner2
+  if a.y~=b.y then return false,"Corners must be same height" end
+  if cfg.workerRole=="main" then
+   if not cfg.points.bone then return false,"Teach bone chest first" end
+   local c=sourceBlock()
+   if not c or c.y~=a.y-3 or not inside(a,b,c) then return false,"Teach source_top inside MAIN plot" end
   end
   if (math.abs(a.x-b.x)+1)*(math.abs(a.z-b.z)+1)>256 then return false,"Plot max 256 cells" end
  end
@@ -242,6 +248,7 @@ local function requestJob(action,role)
  return true,"Requesting traffic lock"
 end
 local function checkStop()
+ if critical then return end -- source restoration must finish before stopping
  if job and job.cancel then error("Stopped; return home",0) end
  if not controllerSeen or now()-controllerSeen>10000 then error("Controller lost; return home",0) end
  if not cfg.lease or not controllerLock or controllerLock.owner~=os.getComputerID() or controllerLock.token~=cfg.lease.token then error("Traffic lock lost; return home",0) end
@@ -346,7 +353,7 @@ local function harvestCell(source)
  assert(emptySlots()>=1,"Inventory full; unload before continuing")
  descend()
  local ok,b=turtle.inspectDown()
- local protected=pos.x==source.x and pos.z==source.z
+ local protected=source and pos.x==source.x and pos.z==source.z
  if protected then assert(ok and b.name=="minecraft:moss_block","Permanent source missing")
  elseif ok and b.name=="minecraft:moss_block" then
   -- Keep enough stone on hand before the irreversible dig. Replace immediately,
@@ -357,6 +364,84 @@ local function harvestCell(source)
  elseif b.name~="minecraft:stone" then error("Unexpected soil: "..b.name,0) end
  ascend()
 end
+-- Temporary central source access. Dig only moss and an explicitly supported
+-- lower block, then restore both before returning to the travel plane.
+local mossItem={["minecraft:moss_block"]=true}
+local lowerAllowed={["minecraft:stone"]=true,["minecraft:cobblestone"]=true,["minecraft:dirt"]=true,["minecraft:moss_block"]=true}
+local function placeExact(name,method,inspect)
+ local present,b=turtle[inspect]()
+ if present then assert(b.name==name,"Restore blocked by "..b.name); return end
+ assert(selectItem({[name]=true}),"Missing restoration block: "..name)
+ local ok,why=turtle[method](); assert(ok,"Restore failed: "..tostring(why))
+ local verified,block=turtle[inspect](); assert(verified and block.name==name,"Restore not verified")
+end
+local function clearAbove()
+ local ok,b=turtle.inspectUp()
+ if ok then
+  assert(growth[b.name],"Unexpected block above source: "..b.name)
+  local dug,why=turtle.digUp(); assert(dug,"Cannot clear source growth: "..tostring(why))
+ end
+end
+local function restoreSource()
+ local work=assert(cfg.sourceWork)
+ local ground=work.y
+ assert(cfg.trusted and not cfg.pending and pos.x==work.x and pos.z==work.z,"Source position uncertain")
+ if pos.y==ground-1 then
+  local present,b=turtle.inspectUp()
+  if present then
+   assert(b.name=="minecraft:moss_block","Unexpected block in exit")
+   local ok,why=turtle.digUp(); assert(ok,"Cannot reopen moss: "..tostring(why))
+  end
+  step("up")
+ end
+ if pos.y==ground then
+  if work.bottom then placeExact(work.bottom,"placeDown","inspectDown") end
+  clearAbove(); step("up")
+ end
+ assert(pos.y==ground+1,"Unexpected source repair height")
+ placeExact("minecraft:moss_block","placeDown","inspectDown")
+ cfg.sourceWork=nil; save()
+ -- Bone meal can spawn plants above the source; clear exit only.
+ clearAbove(); step("up"); clearAbove(); step("up")
+end
+local function regrowSource()
+ phase="Access source"
+ descend()
+ local ok,b=turtle.inspectDown()
+ assert(ok and b.name=="minecraft:moss_block","Teach over permanent moss")
+ assert(countItems(boneItem)>0 and countItems(stoneItem)>0,"Missing bone meal or spare stone")
+ assert(emptySlots()>=2,"Need source restoration space")
+ checkStop()
+ cfg.sourceWork={x=pos.x,z=pos.z,y=pos.y-1}; save()
+ critical=true
+ local grew,err=pcall(function()
+  local dug,why=turtle.digDown(); assert(dug,"Cannot open source: "..tostring(why))
+  assert(countItems(mossItem)>0,"Source moss not collected")
+  step("down")
+  local present,lower=turtle.inspectDown()
+  if present then
+   assert(lowerAllowed[lower.name],"Unsupported block under source: "..lower.name)
+   cfg.sourceWork.bottom=lower.name; save()
+   local removed,reason=turtle.digDown(); assert(removed,"Cannot open lower block: "..tostring(reason))
+   assert(countItems({[lower.name]=true})>0,"Missing lower restoration block")
+  end
+  step("down")
+  placeExact("minecraft:moss_block","placeUp","inspectUp")
+  if job and job.cancel then error("Stopped before growth",0) end
+  phase="Grow moss"
+  assert(selectItem(boneItem),"No bone meal")
+  local before=countItems(boneItem)
+  local placed,reason=turtle.placeUp()
+  assert(placed and countItems(boneItem)<before,"Bone meal failed: "..tostring(reason or "Moss top must be air"))
+ end)
+ phase="Restore source"
+ local repaired,repairErr=pcall(restoreSource)
+ critical=false
+ if not repaired then error("SOURCE REPAIR: "..tostring(repairErr),0) end
+ if not grew then error(err,0) end
+ checkStop()
+end
+
 local function grid(a,b)
  local cells={}
  local sx=a.x<=b.x and 1 or -1; local sz=a.z<=b.z and 1 or -1
@@ -388,13 +473,13 @@ local function runJob(j)
   travel(j.role); return
  end
  local a,b,source=cfg.points.corner1,cfg.points.corner2,sourceBlock()
+ local main=cfg.workerRole=="main"
+ assert(main or cfg.workerRole=="helper","Select worker role")
  local cells=grid(a,b)
- -- Conservative budget: both directions for every supply trip, two vertical
- -- descents & ascents per cell, grid return, and source regrowth.
- local budget=cfg.reserve+6*#cells+4
- for _,role in ipairs({"stone","bone","output","corner1","source"}) do budget=budget+2*cost(route(role)) end
- budget=budget+2*cost(route("output"))+2*cost(route("coal"))
- if not inside(a,b,source) then budget=budget+2*cost(route("source_top"))+4 end
+ local budget=cfg.reserve+6*#cells
+ for _,role in ipairs({"stone","output","corner1","coal"}) do budget=budget+2*cost(route(role)) end
+ budget=budget+2*cost(route("output"))
+ if main then budget=budget+2*cost(route("bone"))+2*cost(route("source_top"))+8 end
  local f=turtle.getFuelLevel()
  if f~="unlimited" then
   assert(budget<=turtle.getFuelLimit(),"Cycle exceeds fuel capacity")
@@ -407,9 +492,10 @@ local function runJob(j)
   end
  end
  unload()
- loadItems("stone",stoneItem,#cells)
- loadItems("bone",boneItem,1)
+ loadItems("stone",stoneItem,#cells+(main and 1 or 0))
+ if main then loadItems("bone",boneItem,1) end
  assert(emptySlots()>=7,"Need 7 free slots for harvest")
+ if main then travel("source_top",regrowSource) end
  travel("corner1",function()
   phase="Harvest"
   local walked={}
@@ -423,30 +509,10 @@ local function runJob(j)
   end
   phase="Exit plot"; follow(reverse(walked))
  end)
- if not inside(a,b,source) then
-  travel("source_top",function()
-   phase="Clear source top"; descend()
-   local ok,block=turtle.inspectDown()
-   assert(ok and block.name=="minecraft:moss_block","Permanent source missing")
-   ascend()
-  end)
- end
  unload()
- travel("source",function()
-  phase="Regrow moss"
-  local side=cfg.points.source.side
-  local inspect=side=="front" and turtle.inspect or turtle.inspectUp
-  local place=side=="front" and turtle.place or turtle.placeUp
-  local ok,block=inspect()
-  assert(ok and block.name=="minecraft:moss_block","Permanent source missing")
-  assert(selectItem(boneItem),"No bone meal")
-  local before=countItems(boneItem)
-  local placed,why=place()
-  assert(placed and countItems(boneItem)<before,"Bone meal failed: "..tostring(why or "Moss top must be air"))
- end)
 end
 
-local notice=cfg.trusted and "Ready" or "Teach home / rehome"
+local notice=cfg.sourceWork and "SOURCE REPAIR REQUIRED" or cfg.trusted and "Ready" or "Teach home / rehome"
 local function status()
  local used,coal=0,0
  for i=1,16 do local item=turtle.getItemDetail(i); if item then used=used+1; if fuelItems[item.name] then coal=coal+item.count end end end
@@ -454,7 +520,7 @@ local function status()
   pos=clonePos(),points=cfg.points,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),reserve=cfg.reserve,
   distance=homeDistance(),coal=coal,used=used,notice=notice,atHome=atHome(),phase=phase,busy=job~=nil or waiting~=nil,
   routes=routeSummary(),recording=recording and recording.role,recorded=recording and #recording.steps or 0,
-  lastResult=lastResult,lease=cfg.lease~=nil}
+  lastResult=lastResult,lease=cfg.lease~=nil,workerRole=cfg.workerRole or "unset",sourceRepair=cfg.sourceWork~=nil}
 end
 local function broadcast() rednet.broadcast(status(),PROTO) end
 local function execute(action,role,side)
@@ -465,6 +531,11 @@ local function execute(action,role,side)
   return true,"Stop requested"
  end
  if job or waiting then return false,"Worker busy; STOP first" end
+ if action=="set_role" then
+  if not atHome() or cfg.lease or cfg.sourceWork or recording or controllerAuto then return false,"Auto off; worker at home required" end
+  if role~="main" and role~="helper" then return false,"Invalid role" end
+  cfg.workerRole=role; save(); return true,"Role: "..role
+ end
  if movement[action] or action=="teach" then
   if controllerLock and controllerLock.owner~=os.getComputerID() and controllerSeen and now()-controllerSeen<6500 then return false,"Other turtle has traffic lock" end
  end
@@ -496,7 +567,7 @@ local function reply(sender,m)
 end
 local roleIndex,sideIndex=1,1
 local localConfirm
-local teachRoles={"home","rehome","stone","coal","bone","output","corner1","corner2","source","source_top"}
+local teachRoles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top"}
 local function draw()
  term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear()
  local w,h=term.getSize()
@@ -506,7 +577,7 @@ local function draw()
   term.write((s..string.rep(" ",w)):sub(1,w))
  end
  line(1," TGt | TURTLE "..cfg.name,colors.white,colors.red)
- line(2,cfg.farm.." #"..os.getComputerID())
+ line(2,cfg.farm.." #"..os.getComputerID().." "..(cfg.workerRole or "unset"))
  line(3,cfg.trusted and ("Pos "..pos.x..","..pos.y..","..pos.z.." "..heading[pos.h+1]) or "POSITION UNKNOWN",cfg.trusted and colors.lime or colors.orange)
  local s=status()
  line(4,"Fuel "..s.fuel.." / "..s.limit,type(s.fuel)=="number" and s.fuel<=s.reserve+(s.distance or 0) and colors.orange or colors.white)
@@ -537,7 +608,7 @@ while true do
   if b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO)
   elseif b.kind=="command" and b.farm==cfg.farm then reply(a,b)
   elseif b.farm==cfg.farm and b.kind=="controller" and b.version==VERSION then
-   if not controller or a==controller or now()-(controllerSeen or 0)>6500 then controller=a; controllerSeen=now(); controllerLock=b.lock end
+   if not controller or a==controller or now()-(controllerSeen or 0)>6500 then controller=a; controllerSeen=now(); controllerLock=b.lock; controllerAuto=b.auto end
   elseif b.farm==cfg.farm and b.kind=="lock_reply" and waiting and a==waiting.controller and b.token==waiting.token then
    local w=waiting; waiting=nil
    if b.ok then
@@ -575,6 +646,7 @@ local function runner()
    local j=job
    local ok,err=pcall(runJob,j)
    if cfg.pending then cfg.trusted=false; cfg.pending=nil; save() end
+   critical=false
    lastResult=ok and "Done" or tostring(err):gsub("^.-:%d+: ","")
    notice=lastResult
    phase=ok and "Done" or "Fault"
