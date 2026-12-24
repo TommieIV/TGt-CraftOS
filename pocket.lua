@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.6.2
+-- TGt CraftOS Pocket v0.6.3
 local function flightPanel()
 -- AIR pocket v0.1.8
 local protocol="tgt.air.v1"
@@ -60,11 +60,20 @@ end
 end
 
 local protocol="tgt.craftos.v1"
-local opened=false
-for _,n in ipairs(peripheral.getNames()) do
- if peripheral.getType(n)=="modem" and peripheral.call(n,"isWireless") then rednet.open(n); opened=true end
+local function openModems()
+ local opened=false
+ for _,n in ipairs(peripheral.getNames()) do
+  if peripheral.getType(n)=="modem" then
+   local ok,wireless=pcall(peripheral.call,n,"isWireless")
+   if ok and wireless then
+    local ready=pcall(rednet.open,n)
+    opened=opened or ready
+   end
+  end
+ end
+ return opened
 end
-if not opened then error("Wireless modem required") end
+if not openModems() then error("Wireless modem required") end
 local nodes,ids={},{}
 local index,page,request=1,1,0
 local notice="Discovering..."
@@ -85,12 +94,15 @@ local function send(action,i,value)
  pending={id=request,time=now(),sender=n.sender}; notice="Sent: "..action
 end
 local hits={}
-local picker=false
+local view="home"
 local openFlight=false
 local openBone=false
 local openOrders=false
 local nodeOffset=0
-local function choose(i) index=i; page=1; selected=1; stockOffset=0; picker=false end
+local function choose(i)
+ if not nodes[ids[i]] then return end
+ index=i; page=1; selected=1; stockOffset=0; rebootConfirm=nil; view="detail"
+end
 local function draw()
  local w,h=term.getSize()
  hits={}
@@ -116,10 +128,22 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.6.2",colors.white,colors.red)
- button(1,2,w,picker and " < BACK" or " MACHINES >",function() picker=not picker end,colors.blue)
- if picker or not n then
-  local count=math.max(1,h-9)
+ put(1,1,w," TGt | POCKET v0.6.3",colors.white,colors.red)
+ if view=="home" then
+  local online=0
+  for _,id in ipairs(ids) do if now()-nodes[id].seen<=5 then online=online+1 end end
+  put(1,3,w," CONTROL CENTER",colors.lightGray,colors.black)
+  button(1,5,w," MACHINES >",function() view="machines" end,colors.blue)
+  put(1,6,w," "..online.."/"..#ids.." stations online",colors.lightGray,colors.black)
+  button(1,8,w," BONE FARMS >",function() openBone=true end,colors.green)
+  put(1,9,w," Moss & turtle farms",colors.lightGray,colors.black)
+  button(1,11,w," WORK ORDERS >",function() openOrders=true end,colors.orange)
+  put(1,12,w,shell.resolveProgram("workorders") and " Materials & transport" or " Optional - not installed",colors.lightGray,colors.black)
+  button(1,14,w," AIR-001 | FLIGHT >",function() openFlight=true end,colors.cyan)
+  put(1,h-1,w,"M machines | B bone | O jobs",colors.lightGray,colors.black)
+ elseif view=="machines" or not n then
+  button(1,2,w," < HOME",function() view="home" end,colors.blue)
+  local count=math.max(1,h-6)
   nodeOffset=math.max(0,math.min(nodeOffset,#ids-count))
   for i=1,count do local j=i+nodeOffset; local node=nodes[ids[j]]
    if node then local online=now()-node.seen<=5
@@ -127,11 +151,9 @@ local function draw()
    end
   end
   if #ids==0 then card(4,"DISCOVERY",{"Searching for machines..."}) end
-  button(1,h-5,w," WORK ORDERS >",function() openOrders=true end,colors.orange)
-  button(1,h-4,w," BONE | FARMS >",function() openBone=true end,colors.green)
-  button(1,h-3,w," AIR-001 | FLIGHT >",function() openFlight=true end,colors.cyan)
   put(1,h-1,w,"Click node | Up/Down",colors.lightGray,colors.black)
  else
+  button(1,2,w," < MACHINES",function() view="machines" end,colors.blue)
   local online=now()-n.seen<=5
   put(1,3,w," "..d.node.." "..(online and "ONLINE" or "OFFLINE"),colors.white,online and colors.green or colors.red)
   local stone=d.device=="stone"
@@ -234,26 +256,37 @@ local function draw()
   put(1,h-1,w,power and "L lights | D dam | N next" or "X STOP | N next | Tab",colors.lightGray,colors.black)
  end
  put(1,h-2,w,notice,colors.yellow,colors.black)
- put(1,h,w,"R reboot | Q exit",colors.lightGray,colors.black)
+ put(1,h,w,view=="detail" and "R reboot | Q back" or view=="home" and "Q exit | F flight" or "Q home",colors.lightGray,colors.black)
 end
-rednet.broadcast({v=1,kind="discover"},protocol)
-local timer=os.startTimer(1)
+local timer
+local function refresh()
+ -- A child panel runs its own event loop and can consume our old timer.
+ -- Always replace it and re-open the modem after returning.
+ if timer then os.cancelTimer(timer) end
+ if openModems() then rednet.broadcast({v=1,kind="discover"},protocol) end
+ timer=os.startTimer(1)
+end
+local function launch(program,label,fn)
+ if not fn and not shell.resolveProgram(program) then
+  notice="Install: tgt install "..program
+  refresh()
+  return
+ end
+ if timer then os.cancelTimer(timer); timer=nil end
+ pending=nil; rebootConfirm=nil
+ local ok,result=pcall(fn or function() return shell.run(program) end)
+ notice=ok and result~=false and (label.." closed") or (label.." error - retry")
+ view="home"; refresh()
+end
+refresh()
 while true do
- if openOrders then
-  openOrders=false; picker=true
-  if shell.resolveProgram("workorders") then shell.run("workorders"); notice="Work orders closed" else notice="Install: tgt install workorders" end
-  rednet.broadcast({v=1,kind="discover"},protocol)
- end
- if openBone then
-  openBone=false; picker=true
-  if shell.resolveProgram("bonepocket") then shell.run("bonepocket"); notice="Bone panel closed" else notice="Install: tgt install bonepocket" end
-  rednet.broadcast({v=1,kind="discover"},protocol)
- end
- if openFlight then openFlight=false; flightPanel(); picker=true; notice="Flight panel closed"; rednet.broadcast({v=1,kind="discover"},protocol) end
+ if openOrders then openOrders=false; launch("workorders","Work orders") end
+ if openBone then openBone=false; launch("bonepocket","Bone farms") end
+ if openFlight then openFlight=false; launch(nil,"Flight panel",flightPanel) end
  draw()
  local e,a,b,c=os.pullEvent()
  if e=="timer" and a==timer then
-  rednet.broadcast({v=1,kind="discover"},protocol); timer=os.startTimer(1)
+  refresh()
   if pending and now()-pending.time>5 then pending=nil; notice="No reply - check status" end
  elseif e=="rednet_message" and c==protocol and type(b)=="table" and b.v==1 then
   if b.kind=="status" and (b.device=="tree" or b.device=="power" or b.device=="stone") then
@@ -271,17 +304,20 @@ while true do
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"; local stone=n and n.data.device=="stone"
-  if a==keys.o and (picker or not n) then openOrders=true
-  elseif a==keys.b and (picker or not n) then openBone=true
-  elseif a==keys.f and (picker or not n) then openFlight=true
-  elseif a==keys.q then break
-  elseif a==keys.r and not b and n and not picker then
+  if a==keys.q then
+   if view=="detail" then view="machines" elseif view=="machines" then view="home" else break end
+  elseif a==keys.m then
+   view=view=="machines" and "home" or "machines"
+  elseif view=="home" then
+   if a==keys.o then openOrders=true elseif a==keys.b then openBone=true elseif a==keys.f then openFlight=true end
+  elseif view=="machines" then
+   if a==keys.up then nodeOffset=math.max(0,nodeOffset-1)
+   elseif a==keys.down then nodeOffset=nodeOffset+1
+   elseif a==keys.enter then choose(math.min(#ids,nodeOffset+1)) end
+  elseif a==keys.r and not b and n then
    if rebootConfirm and rebootConfirm.sender==n.sender and now()-rebootConfirm.time<5 then rebootConfirm=nil; send("reboot") else rebootConfirm={sender=n.sender,time=now()}; notice="R again to reboot" end
-  elseif a==keys.d and power and not picker and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
-  elseif a==keys.l and power and not picker then send(n.data.lights and "lights_off" or "lights_on")
-  elseif a==keys.m then picker=not picker
-  elseif picker and a==keys.up then nodeOffset=math.max(0,nodeOffset-1)
-  elseif picker and a==keys.down then nodeOffset=nodeOffset+1
+  elseif a==keys.d and power and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
+  elseif a==keys.l and power then send(n.data.lights and "lights_off" or "lights_on")
   elseif a==keys.x and stone then send("estop")
   elseif a==keys.x and not power then send("stop")
   elseif a==keys.g and not power and not stone then send("growth_toggle")
