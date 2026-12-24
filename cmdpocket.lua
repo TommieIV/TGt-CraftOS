@@ -1,5 +1,5 @@
--- TGt CraftOS Command Pocket v0.1.0
-local VERSION,PROTO,PATH="0.1.0","tgt.command.v1",".cmdpocket.cfg"
+-- TGt CraftOS Command Pocket v0.1.1
+local VERSION,PROTO,PATH="0.1.1","tgt.command.v1",".cmdpocket.cfg"
 local args={...}
 local function loadConfig()
  for _,p in ipairs({PATH,PATH..".bak"}) do
@@ -70,7 +70,7 @@ local function submit(action,label,extra,needsConfirm)
  local request=os.getComputerID()..":"..now()..":"..seq
  local m={v=1,kind="command",action=action,secret=cfg.secret,request=request,confirm=true}
  for k,v in pairs(extra) do m[k]=v end
- if rednet.send(cfg.host,m,PROTO) then pending={request=request,at=now()};notice="Running: "..label
+ if rednet.send(cfg.host,m,PROTO) then pending={request=request,at=now(),action=action};notice=action=="clear_hand" and "Arming clear hand..." or "Running: "..label
  else notice="Send failed" end
 end
 local function editRaw()
@@ -122,8 +122,8 @@ local function draw()
   action(1,6,half," DAY","day",nil,false,colors.green)
   action(half+1,6,w-half," NIGHT","night",nil,false,colors.blue)
   action(1,8,w," CLEAR WEATHER","clear_weather",nil,false,colors.cyan)
-  action(1,10,w," CLEAR HAND","clear_hand",nil,true,colors.orange)
-  put(1,11,w," Main-hand stack only",colors.lightGray)
+  action(1,10,w," CLEAR HAND (5s)","clear_hand",nil,true,colors.orange)
+  put(1,11,w," Switch item after confirm",colors.lightGray)
   btn(1,13,half," Radius -",function() radius=math.max(4,radius-8);confirm=nil end)
   btn(half+1,13,w-half," Radius +",function() radius=math.min(64,radius+8);confirm=nil end)
   put(1,12,w," Mob radius: "..radius.." blocks",colors.lightGray)
@@ -148,7 +148,12 @@ local function draw()
    if raw~="" then action(1,h-4,w," RUN COMMAND","raw",{command=raw},true,colors.orange) end
   end
  else linesAt(result,6,math.max(1,h-8)) end
- put(1,h-2,w,notice,colors.yellow)
+ local footer=notice
+ if pending and pending.countdown then
+  local left=math.max(0,math.ceil((pending.countdown-now())/1000))
+  footer=left>0 and ("Close Pocket! "..left.." seconds") or "Waiting for result..."
+ end
+ put(1,h-2,w,footer,colors.yellow)
  put(1,h-1,w,pending and " Waiting for host..." or (page=="log" or page=="raw") and " Up/Down: scroll" or " Orange: confirm twice",colors.lightGray)
  btn(1,h,w," < BACK (Q)",function() page="exit" end)
 end
@@ -162,6 +167,8 @@ while page~="exit" do
   if confirm and now()>confirm.untilAt then confirm=nil;notice="Confirmation expired" end
  elseif e=="rednet_message" and a==cfg.host and c==PROTO and type(b)=="table" and b.v==1 then
   if b.kind=="status" and type(b.player)=="string" then st=b;seen=now();if notice:match("^Finding host") then notice="Connected" end
+  elseif b.kind=="scheduled" and pending and pending.action=="clear_hand" and b.request==pending.request then
+   pending.countdown=now()+5000;notice="Close Pocket and switch"
   elseif b.kind=="result" and pending and b.request==pending.request then
    pending=nil;notice=b.ok and "Success" or "Failed / check log"
    result=type(b.lines)=="table" and b.lines or {"No output"};change("log")
