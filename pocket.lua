@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.6.4
+-- TGt CraftOS Pocket v0.6.5
 local function flightPanel()
 -- AIR pocket v0.1.8
 local protocol="tgt.air.v1"
@@ -59,7 +59,7 @@ end
 
 end
 
-local protocol,boneProtocol="tgt.craftos.v1","tgt.bone.v1"
+local protocol,boneProtocol,cmdProtocol="tgt.craftos.v1","tgt.bone.v1","tgt.command.v1"
 local function openModems()
  local opened=false
  for _,n in ipairs(peripheral.getNames()) do
@@ -74,7 +74,7 @@ local function openModems()
  return opened
 end
 if not openModems() then error("Wireless modem required") end
-local nodes,ids,farms={},{},{}
+local nodes,ids,farms,cmdHosts={},{},{},{}
 local index,page,request=1,1,0
 local notice="Discovering..."
 local pending
@@ -98,6 +98,7 @@ local view="home"
 local openFlight=false
 local openBone=nil
 local openOrders=false
+local openCommand=nil
 local nodeOffset,homeIndex=0,1
 local homeRows={}
 local function farmName(id)
@@ -113,6 +114,9 @@ local function stationRows()
  for id,f in pairs(farms) do
   rows[#rows+1]={name=farmName(id),farm=id,online=f.seen~=nil and now()-f.seen<6.5,key="farm:"..id}
  end
+ for id,n in pairs(cmdHosts) do
+  rows[#rows+1]={name=n.name,command=id,online=now()-n.seen<6.5,key="command:"..id}
+ end
  table.sort(rows,function(a,b)
   local x,y=a.name:upper(),b.name:upper()
   if x==y then return a.key<b.key end
@@ -126,7 +130,7 @@ local function choose(i)
 end
 local function chooseHome(row)
  if not row then return end
- if row.farm then openBone=row.farm else choose(row.machine) end
+ if row.farm then openBone=row.farm elseif row.command then openCommand=row.command else choose(row.machine) end
 end
 local function draw()
  local w,h=term.getSize()
@@ -153,7 +157,7 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.6.4",colors.white,colors.red)
+ put(1,1,w," TGt | POCKET v0.6.5",colors.white,colors.red)
  if view=="home" or not n then
   local previous=homeRows[homeIndex]
   homeRows=stationRows()
@@ -294,6 +298,7 @@ local function refresh()
  if openModems() then
   rednet.broadcast({v=1,kind="discover"},protocol)
   rednet.broadcast({v=1,kind="discover"},boneProtocol)
+  rednet.broadcast({v=1,kind="discover"},cmdProtocol)
  end
  timer=os.startTimer(1)
 end
@@ -314,6 +319,7 @@ while true do
  if openOrders then openOrders=false; launch("workorders","Work orders") end
  if openBone then local farm=openBone; openBone=nil; launch("bonepocket",farmName(farm),nil,farm) end
  if openFlight then openFlight=false; launch(nil,"Flight panel",flightPanel) end
+ if openCommand then local host=openCommand;openCommand=nil;launch("cmdpocket","Command control",nil,tostring(host)) end
  draw()
  local e,a,b,c=os.pullEvent()
  if e=="timer" and a==timer then
@@ -341,6 +347,9 @@ while true do
    -- Only the controller's heartbeat can mark the farm ONLINE.
    farms[b.farm]=farms[b.farm] or {}
   end
+ elseif e=="rednet_message" and c==cmdProtocol and type(b)=="table" and b.v==1 and b.kind=="status" and type(b.node)=="string" then
+  cmdHosts[a]={name=b.node,seen=now()}
+  if notice=="Discovering..." then notice="Select a station" end
  elseif e=="mouse_click" and a==1 then
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="mouse_scroll" and view=="home" then
