@@ -1,5 +1,5 @@
--- TGt CraftOS Command Host v0.1.0 (command computer)
-local VERSION,PROTO,PATH="0.1.0","tgt.command.v1",".cmdhost.cfg"
+-- TGt CraftOS Command Host v0.1.1 (command computer)
+local VERSION,PROTO,PATH="0.1.1","tgt.command.v1",".cmdhost.cfg"
 local args={...}
 assert(commands and commands.exec,"Run on an enabled Command Computer")
 local function loadConfig()
@@ -71,7 +71,14 @@ local function perform(m)
   return false,{"Unknown action"}
  end
  if not run("execute if entity "..target) then return false,{"Player not online: "..cfg.player} end
- if a=="clear_hand" then return run(prefix.."item replace entity @s weapon.mainhand with minecraft:air")
+ if a=="clear_hand" then
+  -- The checks and removal are one Minecraft command. No check/replace race.
+  local guard=prefix.."execute if items entity @s weapon.mainhand *"..
+   " unless items entity @s weapon.mainhand computercraft:pocket_computer_normal"..
+   " unless items entity @s weapon.mainhand computercraft:pocket_computer_advanced"
+  local ok,lines,count=run(guard.." run item replace entity @s weapon.mainhand with minecraft:air")
+  if not ok then table.insert(lines,1,"Nothing cleared: Pocket protected, empty hand or command failed.") end
+  return ok,lines,count
  elseif a=="chunk_query" then return run(prefix.."forceload query ~ ~")
  elseif a=="chunk_list" then return run(prefix.."forceload query")
  elseif a=="chunk_add" or a=="chunk_remove" then
@@ -100,6 +107,7 @@ local function status()
  return {v=1,kind="status",version=VERSION,player=cfg.player,raw=cfg.raw==true,node=string.format("COMMAND-%03d",os.getComputerID())}
 end
 local notice="Ready";local cache,order={},{}
+local queued
 local function draw()
  term.setBackgroundColor(colors.black);term.setTextColor(colors.white);term.clear();term.setCursorPos(1,1)
  print("TGt | COMMAND HOST "..VERSION);print("Computer #"..os.getComputerID())
@@ -107,25 +115,70 @@ local function draw()
  print("Raw console: "..(cfg.raw and "ON" or "OFF"));print("")
  print(notice);print("");print("Ctrl+T to stop; cmdhost setup to change")
 end
+local function remember(request,result)
+ if not cache[request] then
+  order[#order+1]=request
+  if #order>64 then cache[table.remove(order,1)]=nil end
+ end
+ cache[request]=result
+end
+local function finish(id,m,ok,lines,count)
+ local result={v=1,kind="result",request=m.request,ok=ok==true,lines=lines or {"No response"},count=count}
+ remember(m.request,result)
+ notice=(ok and "OK: " or "FAIL: ")..tostring(m.action):sub(1,60)
+ rednet.send(id,result,PROTO);draw()
+end
+local function execute(id,m)
+ local called,ok,lines,count=pcall(perform,m)
+ if not called then lines={tostring(ok)};ok=false end
+ finish(id,m,ok,lines,count)
+ return ok
+end
+local function title(kind,message,color)
+ run("title "..target.." "..kind.." "..textutils.serializeJSON({text=message,color=color,bold=kind=="title"}))
+end
+local function countDown()
+ local q=queued
+ if not q then return end
+ if q.left>0 then
+  title("title",tostring(q.left),"gold")
+  notice="Clear hand in "..q.left.."s";draw()
+  q.timer=os.startTimer(1);q.left=q.left-1
+ else
+  queued=nil
+  local ok=execute(q.id,q.message)
+  run("title "..target.." times 0 35 10")
+  title("subtitle",ok and "Main-hand stack removed" or "Pocket protected / no item removed",ok and "green" or "yellow")
+  title("title",ok and "CLEARED" or "NOT CLEARED",ok and "green" or "red")
+ end
+end
 local function reply(id,m)
  if id~=cfg.pocket or m.secret~=cfg.secret then return end
  if type(m.request)~="string" or #m.request>96 or #m.request==0 then return end
  local cached=cache[m.request]
  if cached then rednet.send(id,cached,PROTO);return end
  if m.confirm~=true then return end
- local called,ok,lines,count=pcall(perform,m)
- if not called then lines={tostring(ok)};ok=false end
- local result={v=1,kind="result",request=m.request,ok=ok==true,lines=lines or {"No response"},count=count}
- cache[m.request]=result;order[#order+1]=m.request
- if #order>64 then cache[table.remove(order,1)]=nil end
- notice=(ok and "OK: " or "FAIL: ")..tostring(m.action):sub(1,60)
- rednet.send(id,result,PROTO);draw()
+ if m.action=="clear_hand" then
+  if queued then
+   finish(id,m,false,{"Clear hand already scheduled"});return
+  end
+  if not run("execute if entity "..target) then
+   finish(id,m,false,{"Player not online: "..cfg.player});return
+  end
+  queued={id=id,message=m,left=5}
+  local result={v=1,kind="scheduled",request=m.request,seconds=5}
+  remember(m.request,result);rednet.send(id,result,PROTO)
+  run("title "..target.." times 0 22 0")
+  title("subtitle","Close Pocket and select item to clear","yellow")
+  countDown()
+ else execute(id,m) end
 end
 draw();rednet.broadcast(status(),PROTO)
 local timer=os.startTimer(2)
 while true do
  local e,a,b,c=os.pullEvent()
- if e=="timer" and a==timer then rednet.broadcast(status(),PROTO);timer=os.startTimer(2)
+ if e=="timer" and queued and a==queued.timer then countDown()
+ elseif e=="timer" and a==timer then rednet.broadcast(status(),PROTO);timer=os.startTimer(2)
  elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
   if b.kind=="discover" then rednet.send(a,status(),PROTO)
   elseif b.kind=="command" then reply(a,b) end
