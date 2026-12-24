@@ -1,4 +1,4 @@
--- TGt CraftOS Pocket v0.6.3
+-- TGt CraftOS Pocket v0.6.4
 local function flightPanel()
 -- AIR pocket v0.1.8
 local protocol="tgt.air.v1"
@@ -59,7 +59,7 @@ end
 
 end
 
-local protocol="tgt.craftos.v1"
+local protocol,boneProtocol="tgt.craftos.v1","tgt.bone.v1"
 local function openModems()
  local opened=false
  for _,n in ipairs(peripheral.getNames()) do
@@ -74,7 +74,7 @@ local function openModems()
  return opened
 end
 if not openModems() then error("Wireless modem required") end
-local nodes,ids={},{}
+local nodes,ids,farms={},{},{}
 local index,page,request=1,1,0
 local notice="Discovering..."
 local pending
@@ -96,12 +96,37 @@ end
 local hits={}
 local view="home"
 local openFlight=false
-local openBone=false
+local openBone=nil
 local openOrders=false
-local nodeOffset=0
+local nodeOffset,homeIndex=0,1
+local homeRows={}
+local function farmName(id)
+ local number=id:match("^[Bb][Oo][Nn][Ee][_-]?(%d+)$")
+ return number and "BONE "..number or id
+end
+local function stationRows()
+ local rows={}
+ for i,id in ipairs(ids) do
+  local n=nodes[id]
+  rows[#rows+1]={name=n.data.node,machine=i,online=now()-n.seen<=5,key="machine:"..id}
+ end
+ for id,f in pairs(farms) do
+  rows[#rows+1]={name=farmName(id),farm=id,online=f.seen~=nil and now()-f.seen<6.5,key="farm:"..id}
+ end
+ table.sort(rows,function(a,b)
+  local x,y=a.name:upper(),b.name:upper()
+  if x==y then return a.key<b.key end
+  return x<y
+ end)
+ return rows
+end
 local function choose(i)
  if not nodes[ids[i]] then return end
  index=i; page=1; selected=1; stockOffset=0; rebootConfirm=nil; view="detail"
+end
+local function chooseHome(row)
+ if not row then return end
+ if row.farm then openBone=row.farm else choose(row.machine) end
 end
 local function draw()
  local w,h=term.getSize()
@@ -128,32 +153,35 @@ local function draw()
   if n>0 then put(2,y,n,"",colors.white,pct<30 and colors.orange or colors.green) end
  end
  local n=current(); local d=n and n.data; local power=d and d.device=="power"
- put(1,1,w," TGt | POCKET v0.6.3",colors.white,colors.red)
- if view=="home" then
+ put(1,1,w," TGt | POCKET v0.6.4",colors.white,colors.red)
+ if view=="home" or not n then
+  local previous=homeRows[homeIndex]
+  homeRows=stationRows()
+  if previous then for i,row in ipairs(homeRows) do if row.key==previous.key then homeIndex=i; break end end end
+  homeIndex=math.max(1,math.min(homeIndex,#homeRows))
   local online=0
-  for _,id in ipairs(ids) do if now()-nodes[id].seen<=5 then online=online+1 end end
-  put(1,3,w," CONTROL CENTER",colors.lightGray,colors.black)
-  button(1,5,w," MACHINES >",function() view="machines" end,colors.blue)
-  put(1,6,w," "..online.."/"..#ids.." stations online",colors.lightGray,colors.black)
-  button(1,8,w," BONE FARMS >",function() openBone=true end,colors.green)
-  put(1,9,w," Moss & turtle farms",colors.lightGray,colors.black)
-  button(1,11,w," WORK ORDERS >",function() openOrders=true end,colors.orange)
-  put(1,12,w,shell.resolveProgram("workorders") and " Materials & transport" or " Optional - not installed",colors.lightGray,colors.black)
-  button(1,14,w," AIR-001 | FLIGHT >",function() openFlight=true end,colors.cyan)
-  put(1,h-1,w,"M machines | B bone | O jobs",colors.lightGray,colors.black)
- elseif view=="machines" or not n then
-  button(1,2,w," < HOME",function() view="home" end,colors.blue)
-  local count=math.max(1,h-6)
-  nodeOffset=math.max(0,math.min(nodeOffset,#ids-count))
-  for i=1,count do local j=i+nodeOffset; local node=nodes[ids[j]]
-   if node then local online=now()-node.seen<=5
-    button(1,i+3,w," "..node.data.node.." "..(online and "ON" or "OFF"),function() choose(j) end,online and colors.green or colors.gray)
+  for _,row in ipairs(homeRows) do if row.online then online=online+1 end end
+  put(1,2,w," STATIONS  "..online.."/"..#homeRows.." ONLINE",colors.lightGray,colors.black)
+  local count=math.max(1,h-7)
+  nodeOffset=math.max(0,math.min(nodeOffset,math.max(0,#homeRows-count)))
+  if homeIndex<=nodeOffset then nodeOffset=homeIndex-1 end
+  if homeIndex>nodeOffset+count then nodeOffset=homeIndex-count end
+  for i=1,count do
+   local j=i+nodeOffset; local row=homeRows[j]
+   if row then
+    local state=row.online and "ONLINE" or "OFFLINE"
+    local prefix=j==homeIndex and "> " or "  "
+    local width=math.max(1,w-#state-1)
+    local name=(prefix..row.name..string.rep(" ",width)):sub(1,width)
+    button(1,i+2,w,name.." "..state,function() homeIndex=j; chooseHome(row) end,row.online and colors.green or colors.gray)
    end
   end
-  if #ids==0 then card(4,"DISCOVERY",{"Searching for machines..."}) end
-  put(1,h-1,w,"Click node | Up/Down",colors.lightGray,colors.black)
+  if #homeRows==0 then put(1,4,w," Searching for stations...",colors.lightGray,colors.black) end
+  button(1,h-4,w," WORK ORDERS >",function() openOrders=true end,colors.orange)
+  button(1,h-3,w," AIR-001 | FLIGHT >",function() openFlight=true end,colors.cyan)
+  put(1,h-1,w," Up/Down | Enter or click",colors.lightGray,colors.black)
  else
-  button(1,2,w," < MACHINES",function() view="machines" end,colors.blue)
+  button(1,2,w," < HOME",function() view="home" end,colors.blue)
   local online=now()-n.seen<=5
   put(1,3,w," "..d.node.." "..(online and "ONLINE" or "OFFLINE"),colors.white,online and colors.green or colors.red)
   local stone=d.device=="stone"
@@ -256,17 +284,20 @@ local function draw()
   put(1,h-1,w,power and "L lights | D dam | N next" or "X STOP | N next | Tab",colors.lightGray,colors.black)
  end
  put(1,h-2,w,notice,colors.yellow,colors.black)
- put(1,h,w,view=="detail" and "R reboot | Q back" or view=="home" and "Q exit | F flight" or "Q home",colors.lightGray,colors.black)
+ put(1,h,w,view=="detail" and "R reboot | Q back" or "O jobs | F air | Q exit",colors.lightGray,colors.black)
 end
 local timer
 local function refresh()
  -- A child panel runs its own event loop and can consume our old timer.
  -- Always replace it and re-open the modem after returning.
  if timer then os.cancelTimer(timer) end
- if openModems() then rednet.broadcast({v=1,kind="discover"},protocol) end
+ if openModems() then
+  rednet.broadcast({v=1,kind="discover"},protocol)
+  rednet.broadcast({v=1,kind="discover"},boneProtocol)
+ end
  timer=os.startTimer(1)
 end
-local function launch(program,label,fn)
+local function launch(program,label,fn,arg)
  if not fn and not shell.resolveProgram(program) then
   notice="Install: tgt install "..program
   refresh()
@@ -274,14 +305,14 @@ local function launch(program,label,fn)
  end
  if timer then os.cancelTimer(timer); timer=nil end
  pending=nil; rebootConfirm=nil
- local ok,result=pcall(fn or function() return shell.run(program) end)
+ local ok,result=pcall(fn or function() if arg then return shell.run(program,arg) else return shell.run(program) end end)
  notice=ok and result~=false and (label.." closed") or (label.." error - retry")
  view="home"; refresh()
 end
 refresh()
 while true do
  if openOrders then openOrders=false; launch("workorders","Work orders") end
- if openBone then openBone=false; launch("bonepocket","Bone farms") end
+ if openBone then local farm=openBone; openBone=nil; launch("bonepocket",farmName(farm),nil,farm) end
  if openFlight then openFlight=false; launch(nil,"Flight panel",flightPanel) end
  draw()
  local e,a,b,c=os.pullEvent()
@@ -292,6 +323,7 @@ while true do
   if b.kind=="status" and (b.device=="tree" or b.device=="power" or b.device=="stone") then
    if not nodes[a] then ids[#ids+1]=a end
    nodes[a]={sender=a,data=b,seen=now()}
+   if notice=="Discovering..." then notice="Select a station" end
   elseif b.kind=="ack" and pending and a==pending.sender and b.request==pending.id then
    if b.ok and type(b.lights)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.lights=b.lights end
    if b.ok and type(b.dam)=="boolean" and nodes[a] and nodes[a].data.device=="power" then nodes[a].data.dam=b.dam end
@@ -300,20 +332,30 @@ while true do
    end
    pending=nil; notice=b.ok and "Command accepted" or (b.reason or "Rejected")
   end
+ elseif e=="rednet_message" and c==boneProtocol and type(b)=="table" and b.v==1 and type(b.farm)=="string" and b.farm~="" then
+  if b.kind=="controller" and type(b.stocks)=="table" then
+   farms[b.farm]={sender=a,seen=now()}
+   if notice=="Discovering..." then notice="Select a station" end
+  elseif b.kind=="worker" and type(b.name)=="string" then
+   -- Expose a discovered farm even if only its turtles are reachable.
+   -- Only the controller's heartbeat can mark the farm ONLINE.
+   farms[b.farm]=farms[b.farm] or {}
+  end
  elseif e=="mouse_click" and a==1 then
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
+ elseif e=="mouse_scroll" and view=="home" then
+  homeIndex=math.max(1,math.min(#homeRows,homeIndex+a))
  elseif e=="key" then
   local n=current(); local power=n and n.data.device=="power"; local stone=n and n.data.device=="stone"
   if a==keys.q then
-   if view=="detail" then view="machines" elseif view=="machines" then view="home" else break end
-  elseif a==keys.m then
-   view=view=="machines" and "home" or "machines"
+   if view=="detail" then view="home" else break end
+  elseif a==keys.m then view="home"
   elseif view=="home" then
-   if a==keys.o then openOrders=true elseif a==keys.b then openBone=true elseif a==keys.f then openFlight=true end
-  elseif view=="machines" then
-   if a==keys.up then nodeOffset=math.max(0,nodeOffset-1)
-   elseif a==keys.down then nodeOffset=nodeOffset+1
-   elseif a==keys.enter then choose(math.min(#ids,nodeOffset+1)) end
+   if a==keys.o then openOrders=true
+   elseif a==keys.f then openFlight=true
+   elseif a==keys.up then homeIndex=math.max(1,homeIndex-1)
+   elseif a==keys.down then homeIndex=math.max(1,math.min(#homeRows,homeIndex+1))
+   elseif a==keys.enter and not b then chooseHome(homeRows[homeIndex]) end
   elseif a==keys.r and not b and n then
    if rebootConfirm and rebootConfirm.sender==n.sender and now()-rebootConfirm.time<5 then rebootConfirm=nil; send("reboot") else rebootConfirm={sender=n.sender,time=now()}; notice="R again to reboot" end
   elseif a==keys.d and power and type(n.data.dam)=="boolean" then send(n.data.dam and "dam_open" or "dam_close")
