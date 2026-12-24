@@ -1,5 +1,5 @@
--- TGt CraftOS Bone remote v0.4.0 (Pocket or PC)
-local VERSION,PROTO="0.4.0","tgt.bone.v1"
+-- TGt CraftOS Bone remote v0.4.1 (Pocket or PC)
+local VERSION,COMPAT,PROTO="0.4.1","0.4.0","tgt.bone.v1"
 local args={...}
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -10,7 +10,8 @@ local farms,workers,controllers={},{},{}
 local farm=args[1]
 local fixed=farm~=nil
 local workerIndex=1
-local page="farm"
+local page=fixed and "farm" or "picker"
+local farmIndex,farmOffset=1,0
 local roleIndex,sideIndex=1,1
 local roles={"home","rehome","stone","coal","bone","output","corner1","corner2","source_top","neutral"}
 local routeRoles={"stone","coal","bone","output","corner1","corner2","source_top","neutral"}
@@ -38,11 +39,20 @@ local function current()
  workerIndex=math.max(1,math.min(workerIndex,#ids))
  return workers[ids[workerIndex]],ids[workerIndex],#ids
 end
-local function nextFarm()
+local function farmName(id)
+ local number=id:match("^[Bb][Oo][Nn][Ee][_-]?(%d+)$")
+ return number and "BONE "..number or id
+end
+local function chooseFarm(id)
+ if not id or fixed then return end
+ farm=id; workerIndex=1; roleIndex=1; routeIndex=1
+ page="farm"; confirm=nil; pending=nil; notice="Selected "..farmName(id)
+end
+local function showFarms()
  if fixed then return end
- local ids=farmIds(); if #ids==0 then return end
- local index=0; for i,id in ipairs(ids) do if id==farm then index=i end end
- farm=ids[index%#ids+1]; workerIndex=1; page="farm"; confirm=nil
+ local ids=farmIds()
+ for i,id in ipairs(ids) do if id==farm then farmIndex=i end end
+ page="picker"; confirm=nil; pending=nil; notice="Select a farm"
 end
 local function nextWorker()
  local ids=workerIds()
@@ -52,7 +62,7 @@ local function send(action,role,side)
  local n,id=current()
  if pending and action~="stop" then notice="Waiting for reply"; return end
  if not online(n) then notice="Turtle offline"; return end
- if n.data.version~=VERSION then notice="Update turtleworker"; return end
+ if n.data.version~=COMPAT then notice="Update turtleworker"; return end
  seq=seq+1
  local request=tostring(os.getComputerID())..":"..tostring(now())..":"..seq
  if rednet.send(id,{v=1,kind="command",farm=farm,action=action,role=role,side=side,request=request},PROTO) then
@@ -61,7 +71,7 @@ local function send(action,role,side)
 end
 local function farmCommand(action)
  local ctl=controllers[farm or ""]
- if not online(ctl) or ctl.data.version~=VERSION then notice="Controller offline/update"; return end
+ if not online(ctl) or ctl.data.version~=COMPAT then notice="Controller offline/update"; return end
  seq=seq+1
  local request=tostring(os.getComputerID())..":"..now()..":"..seq
  rednet.send(ctl.id,{v=1,kind="farm_command",farm=farm,action=action,request=request},PROTO)
@@ -89,7 +99,8 @@ local function startCycle()
  confirm=nil; send("cycle")
 end
 local function backPage()
- if page=="route" then page="drive" elseif page=="drive" then page="farm" else page="exit" end
+ if page=="route" then page="drive" elseif page=="drive" then page="farm"
+ elseif page=="farm" and not fixed then showFarms() else page="exit" end
  confirm=nil
 end
 local function draw()
@@ -106,8 +117,25 @@ local function draw()
  end
  local n,id,num=current(); local d=n and n.data
  put(1,1,w," TGt | BONE v"..VERSION,colors.white,colors.red)
- if page=="farm" then
-  btn(1,2,w," FARM: "..(farm or "Searching")..(fixed and "" or " >"),nextFarm,colors.blue)
+ if page=="picker" then
+  put(1,2,w," SELECT BONE FARM",colors.white,colors.blue)
+  local ids=farmIds(); local count=math.max(1,h-6)
+  farmIndex=math.max(1,math.min(farmIndex,#ids))
+  farmOffset=math.max(0,math.min(farmOffset,math.max(0,#ids-count)))
+  if farmIndex<=farmOffset then farmOffset=farmIndex-1 end
+  if farmIndex>farmOffset+count then farmOffset=farmIndex-count end
+  for i=1,count do
+   local j=i+farmOffset; local key=ids[j]
+   if key then
+    local ctl=controllers[key]; local active=online(ctl)
+    local name=farmName(key)
+    btn(1,i+3,w,(j==farmIndex and "> " or "  ")..name.." "..(active and "ONLINE" or "OFFLINE"),function() chooseFarm(key) end,active and colors.green or colors.gray)
+   end
+  end
+  if #ids==0 then put(1,4,w," Searching for farms...",colors.lightGray) end
+ elseif page=="farm" then
+  if fixed then put(1,2,w," FARM: "..farmName(farm),colors.white,colors.blue)
+  else btn(1,2,w," < "..farmName(farm).." | FARMS",showFarms,colors.blue) end
   local ctl=controllers[farm or ""]
   put(1,3,w,online(ctl) and " Controller ONLINE" or " Controller OFFLINE",online(ctl) and colors.lime or colors.orange)
   for i,r in ipairs(stockRoles) do
@@ -184,8 +212,8 @@ local function draw()
   else put(1,4,w," No turtle selected") end
  end
  put(1,h-2,w,notice,colors.yellow)
- put(1,h-1,w,pending and " Waiting for response..." or (page=="drive" and " T: point B: side Enter:save" or page=="route" and " C: cycle  X: stop" or " Click turtle to switch"),colors.lightGray)
- btn(1,h,w,page~="farm" and " < BACK (Q)" or " EXIT (Q)",backPage,colors.gray)
+ put(1,h-1,w,pending and " Waiting for response..." or (page=="picker" and " Up/Down | Enter to select" or page=="drive" and " T: point B: side Enter:save" or page=="route" and " C: cycle  X: stop" or " Click turtle to switch"),colors.lightGray)
+ btn(1,h,w,(page=="picker" or (page=="farm" and fixed)) and " EXIT (Q)" or " < BACK (Q)",backPage,colors.gray)
 end
 local moves={[keys.w]="forward",[keys.s]="back",[keys.a]="left",[keys.d]="right",[keys.up]="up",[keys.down]="down"}
 rednet.broadcast({v=1,kind="discover",farm=farm},PROTO)
@@ -204,14 +232,19 @@ while page~="exit" do
    elseif b.kind=="ack" and pending and a==pending.id and b.request==pending.request then
     pending=nil; notice=(b.ok and "" or "! ")..tostring(b.message or "Reply")
    end
-   if not farm and (b.kind=="controller" or b.kind=="worker") then farm=b.farm; notice="Farm discovered" end
+   if page=="picker" and (b.kind=="controller" or b.kind=="worker") then notice="Select a farm" end
   end
  elseif e=="mouse_click" and a==1 then
   for _,hit in ipairs(hits) do if c==hit.y and b>=hit.x and b<hit.x+hit.w then hit.fn(); break end end
  elseif e=="key" and not b then
   if a==keys.q then backPage()
+  elseif page=="picker" then
+   local ids=farmIds()
+   if a==keys.up then farmIndex=math.max(1,farmIndex-1)
+   elseif a==keys.down then farmIndex=math.min(#ids,farmIndex+1)
+   elseif a==keys.enter then chooseFarm(ids[farmIndex]) end
   elseif a==keys.n then nextWorker()
-  elseif a==keys.m then nextFarm()
+  elseif a==keys.m then showFarms()
   elseif page=="farm" and a==keys.enter and current() then page="drive"
   elseif page=="farm" and a==keys.x then farmCommand("stop_all")
   elseif page=="farm" and a==keys.c then local ctl=controllers[farm or ""]; farmCommand(ctl and ctl.data.auto and "auto_off" or "auto_start")
