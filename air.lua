@@ -1,4 +1,4 @@
--- AIR-001 v0.1.8
+-- AIR-001 v0.1.9
 local protocol="tgt.air.v1"
 local names={"back","electric_motor_13","electric_motor_12"}
 local cfg={reverse={false,false,false},max={256,128,128},rise={32,32,32},ret={32,32,32},bump={5,5,5},init={26,0,0}}
@@ -27,10 +27,22 @@ local function tick()
   errors[i]=ok and "" or tostring(e)
  end
 end
-local function status(id,ack) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise,ack=ack or savedRequest,trim=trim,magnet=redstone.getOutput("left"),version='0.1.8'},protocol) end
+local rebootRequested=false
+local function status(id,ack) rednet.send(id,{kind="status",node="AIR-001",rpm=rpm,actual=actual,errors=errors,cfg=cfg,cruise=cruise,ack=ack or savedRequest,trim=trim,magnet=redstone.getOutput("left"),version='0.1.8',release='0.1.9',rebootSupported=true},protocol) end
 local function receive(id,m)
  if type(m)~="table" then return end
  if m.kind=="discover" then status(id); return end
+ if m.kind=="reboot" then
+  local ok,reason=true,"Rebooting aircraft"
+  if owner and owner~=id then ok=false;reason="Another pilot has control" end
+  for i=1,3 do
+   local valid,speed=pcall(function() return assert(peripheral.wrap(names[i])).getSpeed() end)
+   if not valid or speed~=0 or rpm[i]~=0 or actual[i]~=0 or input[i]~=0 or errors[i]~="" then ok=false;reason="Land and stop all motors first" end
+  end
+  if ok then rebootRequested=true end
+  rednet.send(id,{kind="reboot_ack",request=m.request,ok=ok,reason=reason},protocol)
+  return
+ end
  if owner and owner~=id then return end
  owner=id; last=os.epoch("utc")
  if m.kind=="input" and type(m.axes)=="table" then for i=1,3 do input[i]=clamp(tonumber(m.axes[i]) or 0,-1,1) end
@@ -50,13 +62,14 @@ end
 local function network()
 while true do
  local e,a,b,c=os.pullEvent()
- if e=="rednet_message" and c==protocol then receive(a,b)
+ if e=="rednet_message" and c==protocol then receive(a,b); if rebootRequested then return end
  elseif e=="key" and a==keys.x then stop()
  elseif e=="key" and a==keys.m and not b then redstone.setOutput("left",not redstone.getOutput("left")) end
 end
 
 end
 local function display()
- while true do term.clear(); term.setCursorPos(1,1); print("AIR-001 v0.1.8"); print("M: Magnet "..(redstone.getOutput("left") and "ON" or "OFF")); for i=1,3 do print(names[i].." "..actual[i].." RPM"); if errors[i]~="" then print(errors[i]) end end; sleep(0.25) end
+ while true do term.clear(); term.setCursorPos(1,1); print("AIR-001 v0.1.9"); print("M: Magnet "..(redstone.getOutput("left") and "ON" or "OFF")); for i=1,3 do print(names[i].." "..actual[i].." RPM"); if errors[i]~="" then print(errors[i]) end end; sleep(0.25) end
 end
 parallel.waitForAny(control,network,display)
+if rebootRequested then sleep(0.25); os.reboot() end
