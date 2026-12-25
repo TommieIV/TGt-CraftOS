@@ -1,5 +1,5 @@
--- TGt CraftOS Command Pocket v0.1.1
-local VERSION,PROTO,PATH="0.1.1","tgt.command.v1",".cmdpocket.cfg"
+-- TGt CraftOS Command Pocket v0.1.2
+local VERSION,PROTO,PATH="0.1.2","tgt.command.v1",".cmdpocket.cfg"
 local args={...}
 local function loadConfig()
  for _,p in ipairs({PATH,PATH..".bak"}) do
@@ -58,7 +58,8 @@ local function change(p) page=p;confirm=nil;offset=0 end
 local function submit(action,label,extra,needsConfirm)
  if pending then notice="Waiting for command";return end
  if not online() then notice="Command host offline";return end
- if st.version~=VERSION then notice="Update both command apps";return end
+ if st.version~=VERSION and st.version~="0.1.1" then notice="Update both command apps";return end
+ if action=="reboot" and st.version~=VERSION then notice="Update command host first";return end
  if action=="raw" and not st.raw then notice="Raw console disabled";return end
  extra=extra or {}
  local key=action..":"..tostring(extra.radius or "")..":"..tostring(extra.command or "")
@@ -155,7 +156,8 @@ local function draw()
  end
  put(1,h-2,w,footer,colors.yellow)
  put(1,h-1,w,pending and " Waiting for host..." or (page=="log" or page=="raw") and " Up/Down: scroll" or " Orange: confirm twice",colors.lightGray)
- btn(1,h,w," < BACK (Q)",function() page="exit" end)
+ btn(1,h,half," < BACK (Q)",function() page="exit" end)
+ action(half+1,h,w-half," REBOOT","reboot",nil,true,colors.orange)
 end
 poll()
 while page~="exit" do
@@ -178,6 +180,7 @@ while page~="exit" do
  elseif e=="mouse_scroll" and (page=="raw" or page=="log") then offset=math.max(0,offset+a)
  elseif e=="key" and not b then
   if a==keys.q then page="exit"
+  elseif a==keys.r then submit("reboot","REBOOT",nil,true)
   elseif a==keys.tab then local nextPage={quick="chunk",chunk="raw",raw="log",log="quick"};change(nextPage[page])
   elseif (page=="raw" or page=="log") and a==keys.up then offset=math.max(0,offset-1)
   elseif (page=="raw" or page=="log") and a==keys.down then offset=offset+1 end
