@@ -175,7 +175,7 @@ local function inventory()
 end
 local function status()
  local c={}; for i=1,8 do c[i]={enabled=enabled[i],phase=states[i],active=not not active[i],cycles=cycles[i],ready=not not ready[i]} end
- return {v=1,kind="status",node="STONE-001",device="stone",version="0.1.3",mode=latched and "ESTOP" or busy and phase or production and ((not stock.ok or stock.full) and "STOCK PAUSE" or stockMode and (stockDemand and "REFILLING" or "STOCK STANDBY") or "AUTO") or anyActive() and "DRAINING" or "IDLE",chambers=c,stockMode=stockMode,lowStacks=lowStacks,highStacks=highStacks,offset=startOffset,lights=colors.test(leftMask,colors.lightGray),belt=beltSpeed,fe=colors.test(leftMask,colors.cyan),stock=stock,notice=notice}
+ return {v=1,kind="status",node="STONE-001",device="stone",version="0.1.4",mode=latched and "ESTOP" or busy and phase or production and ((not stock.ok or stock.full) and "STOCK PAUSE" or stockMode and (stockDemand and "REFILLING" or "STOCK STANDBY") or "AUTO") or anyActive() and "DRAINING" or "IDLE",chambers=c,stockMode=stockMode,lowStacks=lowStacks,highStacks=highStacks,offset=startOffset,lights=colors.test(leftMask,colors.lightGray),belt=beltSpeed,fe=colors.test(leftMask,colors.cyan),stock=stock,notice=notice}
 end
 local queue={}
 local rebootRequested=false
@@ -189,6 +189,7 @@ local function network()
     if m.action=="estop" then fault("Remote ESTOP"); queue={}; ack(sender,m,true)
     elseif m.action=="reboot" then
      if latched or busy or not homed then ack(sender,m,false,"Reset or wait first")
+     elseif not anyActive() and not beltDeadline and not feDeadline and (beltTarget~=0 or colors.test(leftMask,colors.cyan)) then ack(sender,m,false,"Turn belt and FE off first")
      else production=false; rebootRequested=true; queue={}; ack(sender,m,true) end
     elseif m.action=="stop" then production=false; stockMode=false; stockDemand=false; ack(sender,m,true)
     elseif rebootRequested then ack(sender,m,false,"Reboot pending")
