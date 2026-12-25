@@ -1,5 +1,5 @@
--- TGt CraftOS bone controller v0.4.0
-local VERSION,PROTO,PATH="0.4.0","tgt.bone.v1",".bone.cfg"
+-- TGt CraftOS bone controller v0.4.1
+local VERSION,RELEASE,PROTO,PATH="0.4.0","0.4.1","tgt.bone.v1",".bone.cfg"
 local args={...}
 local roles={"stone","coal","bone","output"}
 local names={stone="Stone",coal="Coal",bone="Bone meal",output="Harvest"}
@@ -72,6 +72,7 @@ local stocks,workers={},{}
 local auto,autoNotice,dispatch,nextAt=false,"Auto off",nil,0
 local serial=0
 local copyPending
+local rebootRequested=false
 local function sendWorker(id,action)
  serial=serial+1
  local request="bone:"..os.getComputerID()..":"..os.epoch("utc")..":"..serial
@@ -229,8 +230,19 @@ local function autoTick()
  if not safe then autoNotice=msg; return end
  dispatch={main=startWorker(assigned.main)}; autoNotice="MAIN growing"
 end
+local function canReboot()
+ if auto or dispatch or copyPending or cfg.lock then return false,"Auto off; finish jobs first" end
+ local roles={}
+ for _,w in pairs(workers) do
+  local d=w.data
+  if now()-w.seen>6500 or not d.trusted or not d.atHome or d.busy or d.lease or d.sourceRepair or d.recording then return false,"Both turtles must be home" end
+  roles[d.workerRole or "?"]=true
+ end
+ if not roles.main or not roles.helper then return false,"Waiting for MAIN and HELPER" end
+ return true,"Rebooting controller"
+end
 local function status()
- return {v=1,kind="controller",version=VERSION,farm=cfg.farm,stocks=stocks,lock=cfg.lock,auto=auto,autoNotice=autoNotice}
+ return {v=1,kind="controller",version=VERSION,release=RELEASE,rebootSupported=true,farm=cfg.farm,stocks=stocks,lock=cfg.lock,auto=auto,autoNotice=autoNotice}
 end
 local function service()
  scan()
@@ -254,7 +266,12 @@ local function service()
     if dispatch then for _,d in pairs(dispatch) do if d.id==a and b.busy then d.seenBusy=true end end end
    elseif b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO)
    elseif b.kind=="farm_command" and b.farm==cfg.farm then
-    if b.action=="copy_chests" then
+    if b.action=="reboot" then
+     local ok,msg=canReboot()
+     if ok then save(); rebootRequested=true end
+     rednet.send(a,{v=1,kind="ack",farm=cfg.farm,request=b.request,ok=ok,message=msg},PROTO)
+     if ok then return end
+    elseif b.action=="copy_chests" then
      local id,map,why=copyMap()
      if not id then rednet.send(a,{v=1,kind="ack",farm=cfg.farm,request=b.request,ok=false,message=why},PROTO)
      else
@@ -369,4 +386,5 @@ local function ui()
  end
 end
 parallel.waitForAny(service,ui)
+if rebootRequested then sleep(0.25); os.reboot() end
 term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); term.setCursorPos(1,1)
