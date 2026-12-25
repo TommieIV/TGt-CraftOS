@@ -1,5 +1,5 @@
--- TGt CraftOS Command Host v0.1.1 (command computer)
-local VERSION,PROTO,PATH="0.1.1","tgt.command.v1",".cmdhost.cfg"
+-- TGt CraftOS Command Host v0.1.2 (command computer)
+local VERSION,PROTO,PATH="0.1.2","tgt.command.v1",".cmdhost.cfg"
 local args={...}
 assert(commands and commands.exec,"Run on an enabled Command Computer")
 local function loadConfig()
@@ -108,6 +108,7 @@ local function status()
 end
 local notice="Ready";local cache,order={},{}
 local queued
+local rebootRequested=false
 local function draw()
  term.setBackgroundColor(colors.black);term.setTextColor(colors.white);term.clear();term.setCursorPos(1,1)
  print("TGt | COMMAND HOST "..VERSION);print("Computer #"..os.getComputerID())
@@ -158,7 +159,10 @@ local function reply(id,m)
  local cached=cache[m.request]
  if cached then rednet.send(id,cached,PROTO);return end
  if m.confirm~=true then return end
- if m.action=="clear_hand" then
+ if m.action=="reboot" then
+  if queued then finish(id,m,false,{"Clear hand countdown active"});return end
+  finish(id,m,true,{"Rebooting command host"});rebootRequested=true
+ elseif m.action=="clear_hand" then
   if queued then
    finish(id,m,false,{"Clear hand already scheduled"});return
   end
@@ -181,6 +185,6 @@ while true do
  elseif e=="timer" and a==timer then rednet.broadcast(status(),PROTO);timer=os.startTimer(2)
  elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
   if b.kind=="discover" then rednet.send(a,status(),PROTO)
-  elseif b.kind=="command" then reply(a,b) end
+  elseif b.kind=="command" then reply(a,b); if rebootRequested then sleep(0.25); os.reboot() end end
  end
 end
