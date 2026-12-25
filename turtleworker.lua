@@ -1,5 +1,5 @@
--- TGt CraftOS turtleworker v0.4.0 -- route teaching and moss cycle
-local VERSION, PROTO, PATH = "0.4.0", "tgt.bone.v1", ".turtleworker.cfg"
+-- TGt CraftOS turtleworker v0.4.1 -- route teaching and moss cycle
+local VERSION, RELEASE, PROTO, PATH = "0.4.0", "0.4.1", "tgt.bone.v1", ".turtleworker.cfg"
 local args = {...}
 assert(turtle, "Requires a turtle")
 local roles = {"stone","coal","bone","output","corner1","corner2","source_top","neutral"}
@@ -73,6 +73,7 @@ cfg.routes=cfg.routes or {}
 local pos=cfg.pos
 local recording,job,waiting
 local critical=false
+local rebootRequested=false
 local controller,controllerSeen,controllerLock,controllerAuto
 local lastResult=""
 local phase="Idle"
@@ -616,7 +617,7 @@ local notice=cfg.sourceWork and "SOURCE REPAIR REQUIRED" or cfg.trusted and "Rea
 local function status()
  local used,coal=0,0
  for i=1,16 do local item=turtle.getItemDetail(i); if item then used=used+1; if fuelItems[item.name] then coal=coal+item.count end end end
- return {v=1,kind="worker",version=VERSION,farm=cfg.farm,name=cfg.name,home=cfg.home==true,trusted=cfg.trusted==true,
+ return {v=1,kind="worker",version=VERSION,release=RELEASE,rebootSupported=true,farm=cfg.farm,name=cfg.name,home=cfg.home==true,trusted=cfg.trusted==true,
   pos=clonePos(),points=cfg.points,fuel=turtle.getFuelLevel(),limit=turtle.getFuelLimit(),reserve=cfg.reserve,
   distance=homeDistance(),coal=coal,used=used,notice=notice,atHome=atHome(),phase=phase,busy=job~=nil or waiting~=nil,
   routes=routeSummary(),recording=recording and recording.role,recorded=recording and #recording.steps or 0,
@@ -631,6 +632,11 @@ local function execute(action,role,side,sender)
   return true,"Stop requested"
  end
  if job or waiting then return false,"Worker busy; STOP first" end
+ if action=="reboot" then
+  if not atHome() or cfg.lease or cfg.pending or cfg.sourceWork or cfg.parkedPlot or recording or critical then return false,"Return home and release lock" end
+  if not controllerSeen or now()-controllerSeen>6500 or controllerAuto~=false or controllerLock then return false,"Controller online; Auto off; lane clear" end
+  save(); rebootRequested=true; return true,"Rebooting turtle"
+ end
  if action=="copy_chests" then
   if sender~=controller or not controllerSeen or now()-controllerSeen>6500 then return false,"Controller not verified" end
   return copyChests(role)
@@ -716,7 +722,7 @@ while true do
   tryRelease(); broadcast(); timer=os.startTimer(2)
  elseif e=="rednet_message" and c==PROTO and type(b)=="table" and b.v==1 then
   if b.kind=="discover" and (not b.farm or b.farm==cfg.farm) then rednet.send(a,status(),PROTO)
-  elseif b.kind=="command" and b.farm==cfg.farm then reply(a,b)
+  elseif b.kind=="command" and b.farm==cfg.farm then reply(a,b); if rebootRequested then return end
   elseif b.farm==cfg.farm and b.kind=="controller" and b.version==VERSION then
    if not controller or a==controller or now()-(controllerSeen or 0)>6500 then controller=a; controllerSeen=now(); controllerLock=b.lock; controllerAuto=b.auto end
   elseif b.farm==cfg.farm and b.kind=="lock_reply" and waiting and a==waiting.controller and b.token==waiting.token then
@@ -771,4 +777,5 @@ local function runner()
  end
 end
 parallel.waitForAny(ui,runner)
+if rebootRequested then sleep(0.25); os.reboot() end
 term.setBackgroundColor(colors.black); term.setTextColor(colors.white); term.clear(); term.setCursorPos(1,1)
