@@ -1,5 +1,5 @@
--- TGt CraftOS Bone remote v0.4.1 (Pocket or PC)
-local VERSION,COMPAT,PROTO="0.4.1","0.4.0","tgt.bone.v1"
+-- TGt CraftOS Bone remote v0.4.2 (Pocket or PC)
+local VERSION,COMPAT,PROTO="0.4.2","0.4.0","tgt.bone.v1"
 local args={...}
 local opened=false
 for _,n in ipairs(peripheral.getNames()) do
@@ -58,8 +58,9 @@ local function nextWorker()
  local ids=workerIds()
  if #ids>0 then workerIndex=workerIndex%#ids+1; confirm=nil; roleIndex=1 end
 end
-local function send(action,role,side)
+local function send(action,role,side,target)
  local n,id=current()
+ if target then n,id=workers[target],target end
  if pending and action~="stop" then notice="Waiting for reply"; return end
  if not online(n) then notice="Turtle offline"; return end
  if n.data.version~=COMPAT then notice="Update turtleworker"; return end
@@ -70,6 +71,7 @@ local function send(action,role,side)
  else notice="Send failed" end
 end
 local function farmCommand(action)
+ if pending and action~="stop_all" then notice="Waiting for reply"; return end
  local ctl=controllers[farm or ""]
  if not online(ctl) or ctl.data.version~=COMPAT then notice="Controller offline/update"; return end
  seq=seq+1
@@ -98,8 +100,19 @@ local function startCycle()
  end
  confirm=nil; send("cycle")
 end
+local function rebootTarget(id,isController)
+ local target=isController and controllers[farm] or workers[id]
+ if not online(target) then notice="Target offline"; return end
+ if not target.data.rebootSupported then notice="Update target first"; return end
+ if pending then notice="Waiting for reply"; return end
+ if not confirm or confirm.id~=id or confirm.role~="reboot" or now()-confirm.at>5000 then
+  confirm={id=id,role="reboot",at=now()};notice="Confirm reboot #"..id;return
+ end
+ confirm=nil
+ if isController then farmCommand("reboot") else send("reboot",nil,nil,id) end
+end
 local function backPage()
- if page=="route" then page="drive" elseif page=="drive" then page="farm"
+ if page=="reboot" then page="farm" elseif page=="route" then page="drive" elseif page=="drive" then page="farm"
  elseif page=="farm" and not fixed then showFarms() else page="exit" end
  confirm=nil
 end
@@ -138,6 +151,7 @@ local function draw()
   else btn(1,2,w," < "..farmName(farm).." | FARMS",showFarms,colors.blue) end
   local ctl=controllers[farm or ""]
   put(1,3,w,online(ctl) and " Controller ONLINE" or " Controller OFFLINE",online(ctl) and colors.lime or colors.orange)
+  btn(1,4,w," REBOOT SYSTEMS >",function() page="reboot"; confirm=nil end,colors.orange)
   for i,r in ipairs(stockRoles) do
    local s=online(ctl) and ctl.data.stocks and ctl.data.stocks[r[2]]
    put(1,4+i,w," "..r[1]..": "..(s and s.ready and tostring(s.count) or "--"),colors.white,i%2==0 and colors.gray or colors.black)
@@ -157,6 +171,18 @@ local function draw()
   else put(1,11,w," Waiting for workers...")
   end
   put(1,17,w,online(ctl) and tostring(ctl.data.autoNotice or "") or "Controller offline",colors.lightGray)
+ elseif page=="reboot" then
+  btn(1,2,w," < "..farmName(farm).." | FARM",backPage,colors.blue)
+  put(1,4,w," Auto OFF; both turtles home",colors.lightGray)
+  local ctl=controllers[farm]
+  if ctl then
+   btn(1,6,w,confirm and confirm.id==ctl.id and " CONFIRM CONTROLLER" or " REBOOT CONTROLLER #"..ctl.id,function() rebootTarget(ctl.id,true) end,colors.orange)
+  else put(1,6,w," Controller offline",colors.gray) end
+  local ids=workerIds()
+  for i,id in ipairs(ids) do
+   local n=workers[id]
+   btn(1,7+i,w,confirm and confirm.id==id and " CONFIRM #"..id or (" REBOOT "..n.data.name.." #"..id),function() rebootTarget(id,false) end,online(n) and colors.orange or colors.gray)
+  end
  elseif page=="drive" then
   btn(1,2,w," < "..(farm or "?").." | FARM",function() page="farm"; confirm=nil end,colors.blue)
   if d then
@@ -243,6 +269,8 @@ while page~="exit" do
    if a==keys.up then farmIndex=math.max(1,farmIndex-1)
    elseif a==keys.down then farmIndex=math.min(#ids,farmIndex+1)
    elseif a==keys.enter then chooseFarm(ids[farmIndex]) end
+  elseif a==keys.r and page=="farm" then page="reboot"; confirm=nil
+  elseif page=="reboot" then -- Use the explicitly labelled targets.
   elseif a==keys.n then nextWorker()
   elseif a==keys.m then showFarms()
   elseif page=="farm" and a==keys.enter and current() then page="drive"
